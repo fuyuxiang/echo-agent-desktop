@@ -264,13 +264,39 @@ describe("ProjectsPanel 项目操作菜单", () => {
   });
 
   it("在同一项目中仍可通过导航分别打开项目对话和执行草稿", async () => {
-    render(<ProjectsPanel models={[{ id: "model-a", label: "模型" }]} defaultModelId="model-a" />);
+    const onViewChange = vi.fn();
+    render(<ProjectsPanel models={[{ id: "model-a", label: "模型" }]} defaultModelId="model-a" onViewChange={onViewChange} />);
+    expect(onViewChange).toHaveBeenLastCalledWith(null);
     fireEvent.click(screen.getByRole("button", { name: "打开项目 测试项目" }));
     expect(screen.getByRole("textbox", { name: "项目消息" })).toBeVisible();
+    expect(onViewChange).toHaveBeenLastCalledWith({ projectId: project.id, tab: "conversation" });
     act(() => useProjectsStore.getState().setActiveProjectId(project.id, true, "overview"));
     expect(await screen.findByRole("textbox", { name: "输入问题或任务" })).toBeVisible();
+    expect(onViewChange).toHaveBeenLastCalledWith({ projectId: project.id, tab: "overview" });
     act(() => useProjectsStore.getState().setActiveProjectId(project.id, false, "conversation"));
     expect(await screen.findByRole("textbox", { name: "项目消息" })).toBeVisible();
+    expect(onViewChange).toHaveBeenLastCalledWith({ projectId: project.id, tab: "conversation" });
+    expect(useProjectsStore.getState().activeProjectId).toBeNull();
+  });
+
+  it("reports project switches, returning to the list and leaving project details", () => {
+    const second = { ...project, id: "project-2", name: "第二项目" };
+    useProjectsStore.setState({ projects: [project, second] });
+    const onViewChange = vi.fn();
+    const view = render(<ProjectsPanel onViewChange={onViewChange} />);
+    fireEvent.click(screen.getByRole("button", { name: "打开项目 测试项目" }));
+    expect(onViewChange).toHaveBeenLastCalledWith({ projectId: project.id, tab: "conversation" });
+
+    act(() => useProjectsStore.getState().setActiveProjectId(second.id, false, "overview"));
+    expect(onViewChange).toHaveBeenLastCalledWith({ projectId: second.id, tab: "overview" });
+    fireEvent.click(screen.getByRole("button", { name: "项目" }));
+    expect(screen.getByRole("button", { name: "打开项目 第二项目" })).toBeVisible();
+    expect(onViewChange).toHaveBeenLastCalledWith(null);
+
+    fireEvent.click(screen.getByRole("button", { name: "打开项目 第二项目" }));
+    expect(onViewChange).toHaveBeenLastCalledWith({ projectId: second.id, tab: "conversation" });
+    view.unmount();
+    expect(onViewChange).toHaveBeenLastCalledWith(null);
   });
 
   it("共享列表加载失败时保留关联卡片并提供目录重试", async () => {

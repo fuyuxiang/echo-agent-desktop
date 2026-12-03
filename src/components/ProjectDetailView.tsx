@@ -51,6 +51,7 @@ import { draftRevision, touchDraft } from "@/lib/draft-lifecycle";
 import { displayPath } from "@/lib/display-path";
 import { hasRelativeWorkspaceMention } from "@/lib/at-commands";
 import type { StartProjectConversation } from "@/lib/project-context";
+import type { ProjectViewSelection } from "@/lib/project-view";
 import { selectProjectPermissionMode, usePermissionModeStore } from "@/stores/permission-mode-store";
 import { flushProjectPersistence } from "@/stores/projects-store";
 import { ProjectConversation } from "./ProjectConversation";
@@ -72,6 +73,7 @@ export function ProjectDetailView({
   draftFocusRequest,
   workspaces = [],
   onBack,
+  onViewChange,
   onToast,
   onStartConversation,
   onOpenSession,
@@ -98,6 +100,8 @@ export function ProjectDetailView({
   draftFocusRequest?: number;
   workspaces?: WorkspaceInfo[];
   onBack: () => void;
+  /** Report the visible surface for navigation highlighting only. */
+  onViewChange?: (view: ProjectViewSelection | null) => void;
   onToast?: (msg: string) => void;
   /** Start a new conversation within this project (creates a real EchoAgent session). */
   onStartConversation?: StartProjectConversation;
@@ -154,6 +158,10 @@ export function ProjectDetailView({
     return all;
   };
   const [tab, setTab] = useState<ProjectTab>(canonicalProjectTab(initialTab));
+  useEffect(() => {
+    onViewChange?.({ projectId: project.id, tab });
+  }, [onViewChange, project.id, tab]);
+  useEffect(() => () => onViewChange?.(null), [onViewChange]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(() => { if (initialTab === "conversation") return false; try { const saved = localStorage.getItem("echoagent.project-context-hidden"); return saved === null ? window.innerWidth >= 900 : saved !== "1"; } catch { return true; } });
   const [selectedTaskId, setSelectedTaskId] = useState<string>();

@@ -46,6 +46,7 @@ import { useAppDialog } from "./AppDialog";
 import type { ModelOption } from "./ModelSelector";
 import type { SlashCommandInvocation } from "@/lib/slash-commands";
 import type { StartProjectConversation } from "@/lib/project-context";
+import type { ProjectViewSelection } from "@/lib/project-view";
 import { displayPath } from "@/lib/display-path";
 import { PermissionPicker } from "./PermissionPicker";
 import { selectProjectPermissionMode, usePermissionModeStore } from "@/stores/permission-mode-store";
@@ -59,6 +60,8 @@ interface ProjectsPanelProps {
   onStartProject?: (project: ProjectMeta, expectedPermissionMode: PermissionMode) => void | Promise<void>;
   /** Internal project navigation supersedes pending task-opening requests. */
   onNavigate?: () => void;
+  /** Report the visible surface for navigation highlighting only. */
+  onViewChange?: (view: ProjectViewSelection | null) => void;
   /** Start a new conversation within a project (creates a real EchoAgent session). */
   onStartProjectConversation?: StartProjectConversation;
   workspaces?: WorkspaceInfo[];
@@ -87,6 +90,7 @@ export function ProjectsPanel({
   onToast,
   onStartProject,
   onNavigate,
+  onViewChange,
   onStartProjectConversation,
   workspaces,
   onOpenSession,
@@ -211,6 +215,9 @@ export function ProjectsPanel({
   };
 
   const openProject = projects.find((p) => p.id === openId) ?? null;
+  useEffect(() => {
+    if (!openProject) onViewChange?.(null);
+  }, [onViewChange, openProject]);
   if (openProject) {
     return (
       <>
@@ -226,6 +233,7 @@ export function ProjectsPanel({
           draftFocusRequest={draftFocusRequest}
           workspaces={workspaces}
           onBack={() => navigateProject(null)}
+          onViewChange={onViewChange}
           onToast={onToast}
           onStartConversation={onStartProjectConversation}
           onOpenSession={onOpenSession}
