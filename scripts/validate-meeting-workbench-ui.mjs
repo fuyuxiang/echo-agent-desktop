@@ -10,6 +10,59 @@ const base=`http://127.0.0.1:${server.httpServer.address().port}/__ui-review`;
 const browser=await(await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN});
 let layouts=0;
 try {
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 680 }]) {
+    const page = await browser.newPage({ viewport });
+    await page.goto(`${base}?scenario=empty`);
+    // The fixture uses a smaller navigation than the default desktop sidebar.
+    await page.addStyleTag({ content: ".meeting-review-sidebar { width: 248px; }" });
+    const library = page.getByRole("complementary", { name: "录音列表" });
+    const form = page.getByRole("region", { name: "当前录音" });
+    const start = form.getByRole("button", { name: "开始录音", exact: true });
+    const create = page.getByRole("button", { name: "新建录音", exact: true });
+    const automatic = form.getByRole("checkbox", { name: "结束后生成纪要" });
+    await automatic.waitFor();
+    assert(await library.isVisible(), `the recording list must start open at ${viewport.width}px`);
+    assert.equal(await library.getByText("录音列表(0)", { exact: true }).count(), 1, "the list title must include its total");
+    assert(await library.getByText("录音会自动保存在这里", { exact: true }).isVisible());
+    assert.equal(await automatic.isChecked(), false);
+
+    const libraryBox = await library.boundingBox();
+    const detailBox = await form.boundingBox();
+    assert(libraryBox && detailBox && libraryBox.x + libraryBox.width <= detailBox.x + 1,
+      `the recording list must sit beside the form at ${viewport.width}px`);
+    const sourceBoxes = await Promise.all([/麦克风/, /电脑声音/, /两者都录/].map(name =>
+      form.getByRole("button", { name }).boundingBox(),
+    ));
+    assert(sourceBoxes.every(Boolean));
+    if (viewport.width === 1440) {
+      assert(sourceBoxes.every(box => box.y === sourceBoxes[0].y), "the desktop sources must share a row");
+    } else {
+      assert(sourceBoxes.every((box, index) => index === 0 || box.y > sourceBoxes[index - 1].y),
+        "the sources must stack in the minimum desktop window");
+    }
+    const startBackground = await start.evaluate(element => getComputedStyle(element).backgroundColor);
+    const createBackground = await create.evaluate(element => getComputedStyle(element).backgroundColor);
+    assert.notEqual(createBackground, startBackground, "starting a recording must carry more visual weight than opening the form");
+    await start.click({ trial: true });
+    await page.screenshot({ path: join(output, `new-recording-${viewport.width}.png`) });
+
+    await create.click();
+    assert(await library.isVisible(), "opening the new recording form must keep an expanded list open");
+    await page.getByRole("button", { name: "收起录音列表" }).click();
+    assert.equal(await library.isVisible(), false);
+    await create.click();
+    assert.equal(await library.isVisible(), false, "opening the form must respect a manually collapsed list");
+    if (viewport.width === 1440) await page.screenshot({ path: join(output, "new-recording-collapsed.png") });
+    await page.getByRole("button", { name: "展开录音列表" }).click();
+    await library.waitFor();
+    if (viewport.width === 1440) {
+      await page.setViewportSize({ width: 1024, height: 680 });
+      await start.click({ trial: true });
+      assert(await library.isVisible(), "resizing must respect an expanded recording list");
+    }
+    await page.close();
+  }
+
   for(const width of [1440,1024,720,360]) for(const theme of ["light","dark"]) for(const font of [13,18]) {
     const page=await browser.newPage({viewport:{width,height:800}}), errors=[];
     page.on("pageerror",error=>errors.push(error.message));
@@ -33,7 +86,20 @@ try {
     assert(appearance.font>=font,"minutes text must respect the chosen font size");
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
     const playerBox=await page.locator(".meeting-player").boundingBox();assert(playerBox.y+playerBox.height<=801);
-    if(width===1440&&theme==="light"&&font===13) await page.screenshot({path:join(output,"workbench-initial.png")});
+    if (width === 1440 && theme === "light" && font === 13) {
+      await page.screenshot({ path: join(output, "workbench-initial.png") });
+      const library = page.getByRole("complementary", { name: "录音列表" });
+      await library.getByText("录音列表(1)", { exact: true }).waitFor();
+      const search = library.getByRole("textbox", { name: "搜索录音" });
+      await search.fill("没有这一条录音");
+      assert(await library.getByText("没有找到匹配的录音", { exact: true }).isVisible());
+      assert(await library.getByText("录音列表(1)", { exact: true }).isVisible());
+      await search.clear();
+      await page.getByRole("button", { name: "新建录音", exact: true }).click();
+      await library.getByRole("button", { name: /产品评审周会/ }).click();
+      await page.getByRole("heading", { name: "产品评审周会", exact: true }).waitFor();
+      assert(await library.isVisible(), "opening a recording must keep the expanded list open");
+    }
     await page.getByRole("link",{name:"00:00:08",exact:true}).click();
     assert.equal(await page.getByRole("tab",{name:"转写原文"}).getAttribute("aria-selected"),"true");
     assert.equal(await page.locator("audio").evaluate(audio=>audio.paused),true);
@@ -149,12 +215,17 @@ try {
       await page.getByRole("button", { name: "重试转写", exact: true }).click();
     }
     await page.getByText(/增量转写 \d+/).first().waitFor();
+    if (scenario === "empty") {
+      const library = page.getByRole("complementary", { name: "录音列表" });
+      assert(await library.isVisible(), "starting a recording must keep the expanded list open");
+      await library.getByText("录音列表(1)", { exact: true }).waitFor();
+    }
     await page.getByRole("button",{name:"暂停录音",exact:true}).click();
     await page.getByRole("button",{name:"继续录音",exact:true}).click();
     await page.screenshot({path:join(output,`${scenario}-live.png`)});
     await page.getByRole("button",{name:"结束录音",exact:true}).click();
     if(scenario==="local-only") {
-      await page.getByText(/转写已完成/).waitFor();
+      await page.getByRole("region", { name: "当前录音" }).getByText("转写已完成", { exact: true }).waitFor();
       await page.getByRole("tab",{name:"会议纪要"}).click();
       const calls=await page.evaluate(()=>window.__meetingWorkbench.calls.filter(call=>call.command==="meeting_process"||call.command==="meeting_regenerate_minutes"));
       assert.deepEqual(calls.map(call=>[call.command,Boolean(call.args.autoMinutes)]),[["meeting_process",false]]);
@@ -203,5 +274,5 @@ try {
   await long.getByRole("textbox",{name:"查找原文"}).fill("第 1800 段");
   assert.equal(await long.locator(".meeting-transcript__passage").count(),1);
   await long.close();
-  console.log(`Passed ${layouts} meeting layouts, inline rename/cancel, direct delete confirmation, regenerate/restore, short-window failure recovery, actual WAV playback/seeking/speed, draft retention, incremental updates, local transcription retry, automatic minutes, 1800 passages and fallback. Evidence: ${output}`);
+  console.log(`Passed ${layouts} meeting layouts, desktop and narrow recording setup, manual list visibility and totals, inline rename/cancel, direct delete confirmation, regenerate/restore, short-window failure recovery, actual WAV playback/seeking/speed, draft retention, incremental updates, local transcription retry, automatic minutes, 1800 passages and fallback. Evidence: ${output}`);
 } finally {await browser.close();await server.close();}

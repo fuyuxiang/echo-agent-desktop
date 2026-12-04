@@ -124,8 +124,10 @@ async function checkNavigationHierarchy(browser) {
       const projects = nav.getByRole("button", { name: "项目", exact: true });
       await projects.click();
       await page.getByRole("heading", { name: "从模板创建", exact: true }).waitFor();
-      assert.equal(await projects.getAttribute("aria-current"), null);
-      assert.equal(await nav.locator(".sidebar__nav-item--active").count(), 0, "Project containers leave selection to the current conversation");
+      assert.equal(await projects.getAttribute("aria-current"), "page");
+      assert.equal(await nav.locator(".sidebar__nav-item--active").count(), 1, "Projects is the selected main navigation entry on the project list");
+      await page.mouse.move(width - 8, height - 8);
+      await inspectNavigationPaint(projects, "--echo-control-selected-bg", "--echo-control-selected-fg");
       await newTask.focus(); await page.keyboard.press("Enter");
       await page.getByText("今天想完成什么？", { exact: true }).waitFor();
       assert.equal(await page.evaluate(() => window.workbenchNewTask), true, "Neutral new-task action must remain keyboard-operable");
