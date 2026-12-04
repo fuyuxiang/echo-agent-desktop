@@ -4824,6 +4824,33 @@ button.diff__path {
   border-bottom: 1px solid var(--echo-border-subtle);
   -webkit-app-region: drag;
 }
+/* Windows uses a full-width caption above the sidebar and page. */
+.titlebar--windows {
+  box-sizing: border-box;
+  background: var(--echo-surface-canvas);
+  font-size: 0.75rem;
+}
+.titlebar--windows:has(.titlebar__menu--open) {
+  position: relative;
+  z-index: var(--echo-layer-popover);
+}
+.titlebar--windows .titlebar__menus {
+  padding-inline-start: 12px;
+}
+.titlebar--windows .titlebar__menu {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 31px;
+  padding-inline: 8px;
+  font-weight: 500;
+}
+.titlebar--windows .titlebar__dropdown {
+  top: calc(100% + 1px);
+}
+.titlebar--windows .titlebar__control {
+  height: 100%;
+}
 .titlebar__menus {
   display: flex;
   align-items: center;

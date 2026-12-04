@@ -10,6 +10,101 @@ const base=`http://127.0.0.1:${server.httpServer.address().port}/__ui-review`;
 const browser=await(await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN});
 let layouts=0;
 try {
+  for (const { platform, scenario, userAgent } of [
+    { platform: "macos", scenario: "empty", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)" },
+    { platform: "windows", scenario: "completed", userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" },
+  ]) {
+    const viewport = { width: 1440, height: 900 };
+    const page = await browser.newPage({ viewport, userAgent });
+    await page.goto(`${base}?windowChrome=1&platform=${platform}&scenario=${scenario}`);
+    const header = page.locator(".meeting-workbench__toolbar.page-toolbar--window-navigation");
+    const title = header.getByRole("heading", { name: "会议记录", exact: true });
+    const toggle = header.getByRole("button", { name: "收起录音列表" });
+    const create = header.getByRole("button", { name: "新建录音", exact: true });
+    const library = page.getByRole("complementary", { name: "录音列表" });
+    const detail = page.getByRole("region", { name: "当前录音" });
+    await detail.getByRole("heading", { name: scenario === "empty" ? "新建录音" : "产品评审周会", exact: true }).waitFor();
+    const [headerBox, titleBox, toggleBox, createBox, libraryBox, detailBox] = await Promise.all(
+      [header, title, toggle, create, library, detail].map(locator => locator.boundingBox()),
+    );
+    assert(headerBox && titleBox && toggleBox && createBox && libraryBox && detailBox);
+    assert.equal(headerBox.y, platform === "windows" ? 32 : 0, `${platform}: meeting toolbar starts beneath the window bar on Windows`);
+    assert.equal(headerBox.height, 64, `${platform}: the meeting toolbar must be one 64px row`);
+    assert.equal(await title.evaluate(element => getComputedStyle(element).fontSize), "15px");
+    assert.deepEqual([toggleBox.width, toggleBox.height], [32, 32]);
+    assert(Math.abs(toggleBox.x - headerBox.x - 24) <= 1, `${platform}: the meeting toolbar keeps its 24px left inset`);
+    assert(Math.abs(headerBox.x + headerBox.width - createBox.x - createBox.width - 24) <= 1,
+      `${platform}: New Recording uses the right inset of the meeting toolbar`);
+    const centerY = toggleBox.y + toggleBox.height / 2;
+    assert([titleBox, createBox].every(box => Math.abs(box.y + box.height / 2 - centerY) < 1),
+      `${platform}: the toggle, title, and New Recording must share a centerline`);
+    assert.equal(libraryBox.y, headerBox.y + headerBox.height);
+    assert.equal(detailBox.y, libraryBox.y);
+    assert.equal(await page.locator(".meeting-workbench .page-toolbar").count(), 1);
+    assert.equal(await page.getByText("我的工作空间", { exact: true }).count(), 0);
+
+    const windowActions = page.getByRole("group", { name: "侧边栏工具" });
+    const brand = windowActions.getByText("EchoPilot", { exact: true });
+    const sidebarToggle = windowActions.getByRole("button", { name: "收起侧边栏" });
+    const [brandBox, sidebarToggleBox] = await Promise.all([brand.boundingBox(), sidebarToggle.boundingBox()]);
+    assert(brandBox && sidebarToggleBox);
+    assert.equal(await brand.evaluate(element => getComputedStyle(element).fontSize), "15px");
+    assert.equal(sidebarToggleBox.x, 12);
+    assert.equal(brandBox.x, sidebarToggleBox.x + sidebarToggleBox.width + 8);
+    assert(Math.abs(brandBox.y + brandBox.height / 2 - sidebarToggleBox.y - sidebarToggleBox.height / 2) < 1,
+      `${platform}: sidebar toggle and wordmark share a centerline`);
+
+    await page.screenshot({ path: join(output, `platform-header-${platform}.png`) });
+    const caption = page.locator(".titlebar");
+    if (platform === "macos") {
+      assert.equal(await caption.count(), 0, "macOS retains its native window controls");
+      assert.equal(sidebarToggleBox.y, 50, "the brand row is below the native window controls");
+      await sidebarToggle.click();
+      await brand.waitFor({ state: "hidden" });
+      const expand = windowActions.getByRole("button", { name: "展开侧边栏" });
+      assert.equal((await expand.boundingBox()).y, 50, "the collapsed sidebar keeps the toggle in the brand row");
+      await windowActions.getByRole("button", { name: "搜索全部任务" }).click();
+      await page.locator(".meeting-review-feedback").filter({ hasText: "搜索全部任务" }).waitFor();
+      await expand.click();
+      await brand.waitFor();
+    } else {
+      assert.deepEqual(await caption.boundingBox(), { x: 0, y: 0, width: viewport.width, height: 32 });
+      assert(sidebarToggleBox.y >= 32, "the Windows sidebar starts below the window bar");
+      const features = caption.getByRole("button", { name: "功能", exact: true });
+      assert((await features.boundingBox()).x <= 16, "the feature menu starts on the left of the window bar");
+      const controls = ["最小化", "最大化", "关闭窗口"].map(name => caption.getByTitle(name, { exact: true }));
+      const controlBoxes = await Promise.all(controls.map(control => control.boundingBox()));
+      assert(controlBoxes.every(Boolean));
+      assert.deepEqual(controlBoxes.map(box => box.x), [viewport.width - 138, viewport.width - 92, viewport.width - 46]);
+      assert(controlBoxes.every(box => box.y === 0 && box.y + box.height <= 32));
+      assert.equal(await caption.getByRole("button").count(), 4, "the window bar has one menu trigger and three window actions");
+      await features.focus();
+      await features.press("ArrowDown");
+      const menu = caption.getByRole("menu");
+      await menu.waitFor();
+      assert(await menu.getByRole("menuitem").first().evaluate(element => element === document.activeElement));
+      assert((await menu.boundingBox()).y >= 32, "the Windows feature menu opens beneath the window bar");
+      await page.keyboard.press("Escape");
+      await menu.waitFor({ state: "hidden" });
+      assert(await features.evaluate(element => element === document.activeElement));
+      await features.click();
+      await menu.getByRole("menuitem", { name: "关于 EchoPilot" }).click();
+      await page.locator(".meeting-review-feedback").filter({ hasText: "关于 EchoPilot" }).waitFor();
+      for (const control of controls) await control.click();
+      const windowCommands = await page.evaluate(() => window.__meetingWorkbench.calls
+        .filter(call => ["plugin:window|minimize", "plugin:window|toggle_maximize", "plugin:window|close"].includes(call.command))
+        .map(call => [call.command, call.args.label]));
+      assert.deepEqual(windowCommands, [
+        ["plugin:window|minimize", "main"], ["plugin:window|toggle_maximize", "main"], ["plugin:window|close", "main"],
+      ]);
+    }
+    await toggle.click();
+    assert.equal(await library.count(), 0);
+    await header.getByRole("button", { name: "展开录音列表" }).click();
+    await library.waitFor();
+    await page.close();
+  }
+
   for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 680 }]) {
     const page = await browser.newPage({ viewport });
     await page.goto(`${base}?scenario=empty`);
@@ -274,5 +369,5 @@ try {
   await long.getByRole("textbox",{name:"查找原文"}).fill("第 1800 段");
   assert.equal(await long.locator(".meeting-transcript__passage").count(),1);
   await long.close();
-  console.log(`Passed ${layouts} meeting layouts, desktop and narrow recording setup, manual list visibility and totals, inline rename/cancel, direct delete confirmation, regenerate/restore, short-window failure recovery, actual WAV playback/seeking/speed, draft retention, incremental updates, local transcription retry, automatic minutes, 1800 passages and fallback. Evidence: ${output}`);
+  console.log(`Passed ${layouts} meeting layouts, macOS sidebar and Windows window bars, desktop and narrow recording setup, manual list visibility and totals, inline rename/cancel, direct delete confirmation, regenerate/restore, short-window failure recovery, actual WAV playback/seeking/speed, draft retention, incremental updates, local transcription retry, automatic minutes, 1800 passages and fallback. Evidence: ${output}`);
 } finally {await browser.close();await server.close();}
