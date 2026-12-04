@@ -72,7 +72,7 @@ it("reports the actual project tab for navigation and clears selection on unmoun
 
   fireEvent.click(screen.getByRole("tab", { name: "任务" }));
   expect(onViewChange).toHaveBeenLastCalledWith({ projectId: "p1", tab: "task" });
-  fireEvent.click(screen.getByRole("button", { name: "项目对话" }));
+  fireEvent.click(screen.getByRole("button", { name: "讨论会话" }));
   expect(onViewChange).toHaveBeenLastCalledWith({ projectId: "p1", tab: "conversation" });
 
   view.rerender(<ProjectDetailView {...props} initialTab="asset" navigationRequest={1} />);

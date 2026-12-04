@@ -7,7 +7,7 @@ import { useSessionsStore, selectHasFilter, type TaskStatusFilter } from "@/stor
 import { useProjectsStore } from "@/stores/projects-store";
 import { projectSessionTitle } from "@/lib/project-context";
 import type { ProjectViewSelection } from "@/lib/project-view";
-import { useSharedProjectCatalog } from "@/lib/project-sharing";
+import { sharedProjectId, useSharedProjectCatalog } from "@/lib/project-sharing";
 import { useOrgSessionStore } from "@/stores/org-session-store";
 import { IS_MACOS, IS_WINDOWS } from "@/lib/platform";
 import { shortcutHint, useShortcut } from "@/lib/keyboard-shortcuts";
@@ -661,6 +661,8 @@ export function Sidebar({
   };
   const menuReturnFocus = useRef<HTMLButtonElement | null>(null);
   const now = useSidebarTime();
+  // Projects are containers; only the current discussion or task is selected.
+  const activeMenuNav = activeNav === "项目" ? "" : activeNav;
   const independent = useSessionsStore((s) => s.independent);
   const tasksOpen = useSessionsStore((s) => s.tasksOpen);
   const projectsOpen = useSessionsStore((s) => s.projectsOpen);
@@ -670,7 +672,8 @@ export function Sidebar({
   const setTasksOpen = useSessionsStore((s) => s.setTasksOpen);
   const setProjectsOpen = useSessionsStore((s) => s.setProjectsOpen);
   const organizationSession = useOrgSessionStore((s) => s.session);
-  const projectUnread = useSharedProjectCatalog().projects.reduce((total, project) => total + (project.unreadCount ?? 0), 0);
+  const sharedCatalog = useSharedProjectCatalog();
+  const projectUnread = sharedCatalog.projects.reduce((total, project) => total + (project.unreadCount ?? 0), 0);
   const organizationUserLabel = organizationSession?.loggedIn
     ? organizationSession.user?.displayName?.trim()
       || organizationSession.user?.username?.trim()
@@ -689,11 +692,23 @@ export function Sidebar({
 
   // Real project entities are the only nodes shown in the 项目 section.
   const projects = useProjectsStore((s) => s.projects);
+  const remoteProjects = useMemo(() => sharedCatalog.projects.filter(remote =>
+    !projects.some(project => sharedProjectId(project, sharedCatalog.account) === remote.id)),
+  [projects, sharedCatalog.projects, sharedCatalog.account]);
+  const projectCount = projects.length + remoteProjects.length;
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
   const [batchMode, setBatchMode] = useState(false);
   const catalog = useSidebarCatalog(!batchMode);
   const { setActive: setCatalogSection } = catalog;
   const revealProject = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (activeNav !== "项目" || !projectView?.projectId) return;
+    const id = projectView.projectId;
+    setProjectsOpen(true);
+    setCatalogSection("projects");
+    setExpandedProjects(current => current[id] ? current : { ...current, [id]: true });
+  }, [activeNav, projectView?.projectId, setProjectsOpen, setCatalogSection]);
 
   useLayoutEffect(() => {
     const id = revealProject.current;
@@ -1199,7 +1214,7 @@ export function Sidebar({
     });
   };
   const scopedIndependentCount = taskSessions.filter((session) => !session.archived).length;
-  const showEmptyTaskState = scopedIndependentCount === 0 && projects.length === 0
+  const showEmptyTaskState = scopedIndependentCount === 0 && projectCount === 0
     && !sessionsLoading && !sessionsError && !hasFilter;
   const taskCount = <span title={sessionHistory?.hasMore ? "已加载的任务数量" : undefined}>
     任务 ({hasFilter ? `${filteredIndependent.length}/${scopedIndependentCount}` : scopedIndependentCount})
@@ -1335,11 +1350,11 @@ export function Sidebar({
               key={id}
               aria-label={label}
               aria-description={id === "projects" && projectUnread ? `${projectUnread} 条项目未读消息` : id === "automation" && automationStatus ? automationResultLabels[automationStatus] : undefined}
-              aria-current={isSidebarMenuItemActive(id, activeNav) ? "page" : undefined}
+              aria-current={isSidebarMenuItemActive(id, activeMenuNav) ? "page" : undefined}
               title={id === "capabilities" ? "管理专家、技能与连接器" : undefined}
               className={
                 "sidebar__nav-item" +
-                (isSidebarMenuItemActive(id, activeNav) ? " sidebar__nav-item--active" : "")
+                (isSidebarMenuItemActive(id, activeMenuNav) ? " sidebar__nav-item--active" : "")
               }
               onClick={() => navigateMenu(route)}
             >
@@ -1350,7 +1365,7 @@ export function Sidebar({
             </button>
           );
         })}
-        <MoreDropdown onNavigate={navigateMenu} activeNav={activeNav} items={menuLayout.more} automationStatus={automationStatus} projectUnread={projectUnread}
+        <MoreDropdown onNavigate={navigateMenu} activeNav={activeMenuNav} items={menuLayout.more} automationStatus={automationStatus} projectUnread={projectUnread}
           onCustomize={returnFocus => { menuReturnFocus.current = returnFocus; setCustomizingMenu(true); }} />
       </nav>
       {customizingMenu && <SidebarMenuCustomizer layout={menuLayout} returnFocus={menuReturnFocus.current}
@@ -1429,7 +1444,7 @@ export function Sidebar({
         </div>
 
         {/* 项目分组: 仅展示真实项目实体。 */}
-        {!batchMode && projects.length > 0 && <div className="sidebar__list-section sidebar__list-section--projects">
+        {!batchMode && (projectCount > 0 || sharedCatalog.enabled) && <div className="sidebar__list-section sidebar__list-section--projects">
         <div className="sidebar__section-head">
         <button
           type="button"
@@ -1445,7 +1460,7 @@ export function Sidebar({
             size="sm"
             className={"sidebar__chevron" + (projectsOpen ? "" : " sidebar__chevron--collapsed")}
           />
-          <span>项目 ({projects.length})</span>
+          <span>项目 ({projectCount})</span>
         </button>
         {projectsOpen && <SidebarCatalogMore section="projects" catalog={catalog} inHeading />}
         </div>
@@ -1466,7 +1481,7 @@ export function Sidebar({
               return (
                 <div key={proj.id} className="sidebar__node-wrap" data-catalog-project={proj.id} data-project-expanded={open || undefined}>
                   <div
-                    className={"sidebar__node sidebar__node--project" + (selected ? " sidebar__node--active" : "")}
+                    className="sidebar__node sidebar__node--project"
                     data-catalog-project-heading
                     title={proj.name}
                   >
@@ -1535,6 +1550,41 @@ export function Sidebar({
                 </div>
               );
             })}
+            {remoteProjects.map(project => {
+              const id = `shared:${project.id}`;
+              const open = catalog.active === "projects" && !!expandedProjects[id];
+              const toggle = () => {
+                revealProject.current = id;
+                if (!open) setCatalogSection("projects");
+                setExpandedProjects(current => ({ ...current, [id]: !open }));
+              };
+              return <div key={id} className="sidebar__node-wrap" data-catalog-project={id} data-project-expanded={open || undefined}>
+                <div className="sidebar__node sidebar__node--project" data-catalog-project-heading title={project.name}>
+                  <button type="button" className="sidebar__node-open" aria-expanded={open}
+                    aria-controls={open ? `sidebar-project-conversations-${id}` : undefined} onClick={toggle}>
+                    <FolderOpen size={18} strokeWidth={1.75} aria-hidden="true" />
+                    <span className="sidebar__node-name">{project.name}</span>
+                  </button>
+                  {!!project.unreadCount && <span className="project-unread-badge" aria-label={`${project.unreadCount} 条未读消息`}>
+                    {project.unreadCount > 99 ? "99+" : project.unreadCount}
+                  </span>}
+                  <button type="button" className="sidebar__node-action sidebar__node-action--disclosure"
+                    aria-label={`${open ? "收起" : "展开"}${project.name}对话`} aria-expanded={open}
+                    aria-controls={open ? `sidebar-project-conversations-${id}` : undefined} onClick={toggle}>
+                    <ChevronDownIcon size="sm" className={"sidebar__chevron" + (open ? "" : " sidebar__chevron--collapsed")} />
+                  </button>
+                </div>
+                {open && <div id={`sidebar-project-conversations-${id}`} className="sidebar__children">
+                  <button type="button" className="sidebar__project-discussion" onClick={() => onOpenProject?.(id)}>讨论会话</button>
+                </div>}
+              </div>;
+            })}
+            {sharedCatalog.enabled && sharedCatalog.error && <div className="sidebar__empty" role="alert">
+              <span>{sharedCatalog.error}</span>
+              <button type="button" className="btn btn--ghost" onClick={() => void sharedCatalog.reload()}>重试共享项目</button>
+            </div>}
+            {sharedCatalog.enabled && sharedCatalog.loading && projectCount === 0
+              && <div className="sidebar__empty" role="status">正在加载共享项目…</div>}
           </SidebarCatalogList>
         )}
         </div>}

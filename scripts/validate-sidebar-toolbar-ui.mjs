@@ -3,7 +3,6 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createUiReviewServer, reviewChromium, reviewOutput } from "./ui-review-runtime.mjs";
-import { assertPrimaryAction } from "./ui-primary-action-audit.mjs";
 import { inspectRenderedColors } from "./ui-color-audit.mjs";
 
 const output = reviewOutput(mkdtempSync(join(tmpdir(), "echo-sidebar-toolbar-")));
@@ -74,7 +73,7 @@ async function checkNavigationHierarchy(browser) {
 
       const capabilities = nav.getByRole("button", { name: "专家·技能·连接器", exact: true });
       await capabilities.click();
-      await page.getByRole("heading", { name: "我的专家", exact: true }).waitFor();
+      await page.getByRole("region", { name: "我的专家", exact: true }).waitFor();
       await page.locator(".colleague-card-profile-main").first().waitFor();
       await page.evaluate(() => document.fonts.ready);
       await page.mouse.move(width - 8, height - 8);
@@ -93,7 +92,12 @@ async function checkNavigationHierarchy(browser) {
       for (const state of ["default", "hover", "pressed"]) {
         if (state === "hover") await createExpert.hover();
         if (state === "pressed") await page.mouse.down();
-        assertPrimaryAction(await primary(), { theme, state, label: "创建专家" });
+        const paint = await primary();
+        const channels = value => value.match(/[\d.]+/g).slice(0, 3).map(channel => Math.round(Number(channel) * (value.startsWith("color(srgb") ? 255 : 1)));
+        const neutral = theme === "light" ? { default: 36, hover: 62, pressed: 84, foreground: 255 }
+          : { default: 255, hover: 228, pressed: 206, foreground: 32 };
+        assert.deepEqual(channels(paint.background), Array(3).fill(neutral[state]), `创建专家 uses the approved neutral ${state} action`);
+        assert.deepEqual(channels(paint.color), Array(3).fill(neutral.foreground));
       }
       await page.mouse.move(width - 8, height - 8); await page.mouse.up();
       const colors = await page.evaluate(inspectRenderedColors);
@@ -119,9 +123,9 @@ async function checkNavigationHierarchy(browser) {
       await inspectNavigationPaint(newTask, null, "--sidebar-text");
       const projects = nav.getByRole("button", { name: "项目", exact: true });
       await projects.click();
-      await page.getByRole("heading", { name: "项目", exact: true }).waitFor();
-      assert.equal(await projects.getAttribute("aria-current"), "page");
-      assert.equal(await nav.locator(".sidebar__nav-item--active").count(), 1);
+      await page.getByRole("heading", { name: "从模板创建", exact: true }).waitFor();
+      assert.equal(await projects.getAttribute("aria-current"), null);
+      assert.equal(await nav.locator(".sidebar__nav-item--active").count(), 0, "Project containers leave selection to the current conversation");
       await newTask.focus(); await page.keyboard.press("Enter");
       await page.getByText("今天想完成什么？", { exact: true }).waitFor();
       assert.equal(await page.evaluate(() => window.workbenchNewTask), true, "Neutral new-task action must remain keyboard-operable");

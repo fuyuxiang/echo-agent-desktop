@@ -11,6 +11,17 @@ import { loadSidebarMenuLayout, SIDEBAR_MENU_STORAGE_KEY } from "@/lib/sidebar-m
 import type { SessionStatus } from "@/lib/types";
 import { agentDeleteSession, agentSetSessionPinned, automationsSnapshot, notificationList } from "@/lib/agent-client";
 import { persistSessionStatus } from "@/lib/session-status-persistence";
+import type { TeamProject } from "@/lib/team-project-client";
+
+const sharedCatalogReview = vi.hoisted(() => ({
+  projects: [] as TeamProject[], account: "test-account", enabled: false,
+  boundary: 0, deletedIds: new Set<string>(), error: "", loading: false,
+  reload: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock("@/lib/project-sharing", async importOriginal => ({
+  ...await importOriginal<typeof import("@/lib/project-sharing")>(),
+  useSharedProjectCatalog: () => sharedCatalogReview,
+}));
 
 vi.mock("@/lib/session-status-persistence", () => ({ persistSessionStatus: vi.fn() }));
 
@@ -55,6 +66,11 @@ describe("Sidebar", () => {
   afterEach(() => vi.useRealTimers());
 
   beforeEach(() => {
+    sharedCatalogReview.projects = [];
+    sharedCatalogReview.enabled = false;
+    sharedCatalogReview.error = "";
+    sharedCatalogReview.loading = false;
+    sharedCatalogReview.reload.mockClear();
     localStorage.removeItem(SIDEBAR_MENU_STORAGE_KEY);
     resetOrgSessionMirror();
     useSessionsStore.setState({ deletedSessionIds: [],
@@ -820,6 +836,37 @@ describe("Sidebar", () => {
     expect(screen.queryByText("项目对话", { exact: true })).toBeNull();
   });
 
+  it("共享项目没有本机记录时仍可从侧栏进入讨论，建立本机关联后不重复显示", () => {
+    sharedCatalogReview.enabled = true;
+    sharedCatalogReview.projects = [{ id: "remote-1", name: "组织协作项目", goal: "协作", scopeId: "scope", ownerId: "owner", revision: 1, updatedAt: 1, role: "viewer", unreadCount: 3 }];
+    const onOpenProject = vi.fn();
+    render(<Sidebar {...base} onOpenProject={onOpenProject} />);
+    fireEvent.click(screen.getByRole("button", { name: "组织协作项目" }));
+    fireEvent.click(screen.getByRole("button", { name: "讨论会话" }));
+    expect(onOpenProject).toHaveBeenCalledExactlyOnceWith("shared:remote-1");
+    expect(screen.getByText("项目 (1)")).toBeVisible();
+    act(() => useProjectsStore.setState({ projects: [{
+      id: "local-1", name: "组织协作项目", createdAt: "2026-12-04T00:00:00.000Z",
+      connectors: [], experts: [], skills: [], plans: [], tasks: [], assets: [], members: [], conversations: [],
+      sharedProjects: { "test-account": "remote-1" },
+    }] }));
+    expect(screen.getAllByRole("button", { name: "组织协作项目" })).toHaveLength(1);
+    expect(screen.getByText("项目 (1)")).toBeVisible();
+  });
+
+  it("进入新项目讨论时自动展开对应项目，只选中讨论会话", () => {
+    useSessionsStore.setState({ projectsOpen: false });
+    useProjectsStore.setState({ projects: [{
+      id: "new-project", name: "新建项目", createdAt: "2026-12-04T00:00:00.000Z",
+      connectors: [], experts: [], skills: [], plans: [], tasks: [], assets: [], members: [], conversations: [],
+    }] });
+    render(<Sidebar {...base} activeNav="项目" projectView={{ projectId: "new-project", tab: "conversation" }} />);
+    expect(screen.getByRole("button", { name: "新建项目" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "讨论会话" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("button", { name: "新建项目" }).closest(".sidebar__node")).not.toHaveClass("sidebar__node--active");
+    expect(screen.getByRole("button", { name: "项目" })).not.toHaveAttribute("aria-current");
+  });
+
   it("项目名称展开列表，讨论会话沿用项目入口并按实际页面显示选中", () => {
     const onOpenProject = vi.fn();
     const onOpenProjectDraft = vi.fn();
@@ -851,7 +898,9 @@ describe("Sidebar", () => {
     expect(onOpenProject).toHaveBeenCalledExactlyOnceWith("project-1");
 
     rerender(<Sidebar {...props} projectView={{ projectId: "project-1", tab: "conversation" }} />);
-    expect(project.closest(".sidebar__node")).toHaveClass("sidebar__node--active");
+    expect(project.closest(".sidebar__node")).not.toHaveClass("sidebar__node--active");
+    expect(screen.getByRole("button", { name: "项目" })).not.toHaveAttribute("aria-current");
+    expect(screen.getByRole("button", { name: "项目" })).not.toHaveClass("sidebar__nav-item--active");
     expect(discussion).toHaveAttribute("aria-current", "page");
     expect(discussion).toHaveClass("sidebar__project-discussion--active");
     expect(screen.getByRole("button", { name: "其他项目" }).closest(".sidebar__node"))
@@ -860,7 +909,7 @@ describe("Sidebar", () => {
     expect(conversation).not.toHaveAttribute("aria-current");
 
     rerender(<Sidebar {...props} projectView={{ projectId: "project-1", tab: "overview" }} />);
-    expect(project.closest(".sidebar__node")).toHaveClass("sidebar__node--active");
+    expect(project.closest(".sidebar__node")).not.toHaveClass("sidebar__node--active");
     expect(discussion).not.toHaveAttribute("aria-current");
     rerender(<Sidebar {...props} activeNav="" projectView={{ projectId: "project-1", tab: "conversation" }} />);
     expect(project.closest(".sidebar__node")).not.toHaveClass("sidebar__node--active");

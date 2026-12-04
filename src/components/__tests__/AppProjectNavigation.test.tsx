@@ -115,7 +115,7 @@ it("把项目页面的实际位置传到侧栏，离开页面后清理选中位�
 
   fireEvent.click(screen.getByRole("tab", { name: "资料与成果" }));
   expect(location).toHaveTextContent("project-no-cwd:asset");
-  fireEvent.click(screen.getByRole("button", { name: "项目对话" }));
+  fireEvent.click(screen.getByRole("button", { name: "讨论会话" }));
   await screen.findByRole("textbox", { name: "项目消息" });
   expect(location).toHaveTextContent("project-no-cwd:conversation");
 
@@ -264,21 +264,21 @@ it("权限变化时刷新预览并保留草稿，用户确认后才按新权限�
   expect(client.agentNewSession).toHaveBeenLastCalledWith(expect.any(String), "model-a", undefined, "always-approve", undefined, "project-no-cwd");
 });
 
-it("创建对话期间通过项目面包屑返回列表，迟到结果只注册原项目", async () => {
+it("创建对话期间通过项目面包屑返回模板入口，迟到结果只注册原项目", async () => {
   await start();
   fireEvent.click(screen.getByRole("button", { name: "查看项目" }));
-  fireEvent.click(document.querySelector(".project-card2__main")!);
-  await screen.findByRole("button", { name: "项目" });
+  act(() => useProjectsStore.getState().setActiveProjectId("project-no-cwd", false, "conversation"));
+  await screen.findByRole("button", { name: "我的工作空间" });
   fireEvent.click(screen.getByRole("button", { name: "工作台" }));
   let finish!: (id: string) => void;
   vi.mocked(client.agentNewSession).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   await sendProjectDraft();
   await waitFor(() => expect(client.agentNewSession).toHaveBeenCalledOnce());
-  fireEvent.click(screen.getByRole("button", { name: "项目" }));
-  expect(document.querySelector(".project-card2__main")).not.toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "我的工作空间" }));
+  expect(screen.getByRole("heading", { name: "从模板创建" })).toBeVisible();
   await act(async () => { finish("breadcrumb-late-task"); });
   expect(useSessionsStore.getState().currentSessionId).toBeNull();
-  expect(document.querySelector(".project-card2__main")).not.toBeNull();
+  expect(screen.getByRole("heading", { name: "从模板创建" })).toBeVisible();
   expect(useProjectsStore.getState().projects[0].conversations.some(item => item.sessionId === "breadcrumb-late-task")).toBe(true);
 });
 
@@ -313,7 +313,7 @@ it("项目会话保留返回路径，所有入口返回统一任务", async () =
   fireEvent.click(screen.getByRole("button", { name: "继续任务" }));
   const activityPath = await screen.findByRole("navigation", { name: "项目会话路径" });
   fireEvent.click(within(activityPath).getByRole("button", { name: "项目" }));
-  expect(await screen.findByRole("button", { name: "打开项目 Project" })).toBeVisible();
+  expect(await screen.findByRole("heading", { name: "从模板创建" })).toBeVisible();
 });
 
 it("未进入全局历史首屏的项目任务可以直接验收", async () => {
