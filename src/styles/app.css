@@ -1073,7 +1073,7 @@
   white-space: pre;
 }
 .sk-upload { display: flex; flex-direction: column; max-height: calc(100dvh - 48px); }
-.sk-upload .sk-import-head { flex: none; }
+.sk-upload .sk-import-head { flex: none; align-items: flex-start; }
 .sk-upload .sk-import-head > div { min-width: 0; }
 .sk-upload .sk-import-head p, .sk-upload-source strong { overflow-wrap: anywhere; }
 .sk-upload .sk-import-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
@@ -6114,8 +6114,8 @@ button.diff__path {
 
 /* ===== 新建项目弹窗（对齐目标截图：指令+选择模板+连接器/专家/技能） ===== */
 .create-project-dialog { width: 720px; }
-.create-project-footer { justify-content: space-between; }
-.proj-version-note { font-size: 0.75rem; color: var(--echo-text-tertiary); }
+.create-project-dialog .create-colleague-header { align-items: flex-start; gap: var(--echo-spacing-4); }
+.create-project-hint { margin: var(--echo-spacing-2) 0 0; font-size: 0.75rem; line-height: 1.5; color: var(--echo-text-tertiary); }
 .proj-model-native-select { cursor: pointer; }
 .proj-model-field-hint { font-size: 0.75rem; line-height: 1.5; color: var(--echo-text-tertiary); }
 .proj-model-empty { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--echo-status-warning, #d97706) 35%, var(--echo-border-default)); border-radius: 8px; background: var(--echo-status-warning-soft); color: var(--echo-text-medium); font-size: 0.75rem; line-height: 1.5; }

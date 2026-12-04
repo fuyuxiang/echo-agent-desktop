@@ -121,6 +121,7 @@ try {
           header: { className: document.querySelector(".page-toolbar").className, padding: getComputedStyle(document.querySelector(".page-toolbar")).padding, display: getComputedStyle(document.querySelector(".page-toolbar")).display, background: getComputedStyle(document.querySelector(".page-toolbar")).background, radius: getComputedStyle(document.querySelector(".page-toolbar")).borderRadius },
           offset: header.top - main.top,
           headerTop: header.top,
+          headerLeft: header.left,
           headerHeight: header.height,
           headerLeftGap: header.left - main.left,
           headerRightGap: main.right - header.right,
@@ -164,7 +165,11 @@ try {
         assert(geometry.compact, `${surface}: missing shared management toolbar`);
         assert.equal(geometry.offset, clearance, `${surface}: toolbar follows the platform window chrome`);
         if (surface === "management-experts") {
-          assert(geometry.headerHeight >= 72, `${surface}: toolbar must fit the tabs and directory controls`);
+          assert(geometry.headerHeight >= 64, `${surface}: toolbar must fit the tabs and directory controls`);
+          if (width >= 1100) assert.equal(geometry.headerHeight, 64, `${surface}: desktop toolbar uses one compact row`);
+          if (!collapsed && width >= 1100) {
+            assert.equal(Math.round(geometry.compactContent - geometry.headerLeft), 32, `${surface}: tabs start alongside the content gutter`);
+          }
           assert(Math.abs(geometry.headerLeftGap - geometry.headerRightGap) <= 1, `${surface}: toolbar must be centered in the main column`);
           assert.equal(geometry.headerSearch, 1, `${surface}: directory search belongs in the toolbar`);
         } else {

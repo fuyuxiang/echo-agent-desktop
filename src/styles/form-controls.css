@@ -188,7 +188,7 @@ select.form-control {
   outline: 2px solid var(--echo-focus-ring);
   outline-offset: 2px;
 }
-/* Text entry has a neutral inset indicator. Click and keyboard focus share it. */
+/* Text fields and dropdowns share a neutral inset focus indicator. */
 :is(.app, .settings-modal, .app-dialog, .modal-overlay, .panel-section, .groups-page,
     .group-chat, .automation-panel, .atm-floating-layer, .atm-modal-scope,
     .org-memory, .org-document-modal, .meeting-workbench, .context-menu,
@@ -196,14 +196,15 @@ select.form-control {
     .placeholder-page, .project-page, .pd-page, .team-status-view, .team-projects,
     .expanded-draft-editor, .document-workbench, .office-workbench,
     .conversation-search-modal, .model-selector__menu)
-  :is(textarea, input:not([type="button"], [type="checkbox"], [type="color"], [type="file"],
-    [type="hidden"], [type="image"], [type="radio"], [type="range"], [type="reset"], [type="submit"])):not(:where(.markdown-body *, .md-content *, [contenteditable] *)):focus {
+  :is(select, textarea, input:not([type="button"], [type="checkbox"], [type="color"], [type="file"],
+    [type="hidden"], [type="image"], [type="radio"], [type="range"], [type="reset"], [type="submit"])):not(:where(.markdown-body *, .md-content *, [contenteditable] *)):focus,
+select.echo-select:focus {
   border-color: var(--text-input-focus-color, var(--echo-input-focus-border));
   outline: var(--text-input-focus-outline, 1px solid var(--text-input-focus-color, var(--echo-input-focus-border)));
   outline-offset: -1px;
   box-shadow: none;
 }
-:is(input, textarea)[aria-invalid="true"] { --text-input-focus-color: var(--echo-status-error); }
+:is(input, select, textarea)[aria-invalid="true"] { --text-input-focus-color: var(--echo-status-error); }
 
 /* The enclosing field owns the indicator when the text area is borderless. */
 :is(.echo-composer, .msg__inline-edit, .project-conversation__composer,
@@ -226,7 +227,7 @@ select.form-control {
   :root, :root[data-theme="dark"], body[data-vscode-theme-name], body.vscode-dark {
     --echo-input-focus-border: Highlight;
   }
-  :is(input, textarea)[aria-invalid="true"] { --text-input-focus-color: Highlight; }
+  :is(input, select, textarea)[aria-invalid="true"] { --text-input-focus-color: Highlight; }
 }
 @media (prefers-reduced-motion: reduce) {
   .echo-composer__tool--active { animation: none; }

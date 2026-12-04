@@ -220,7 +220,6 @@
 .create-project-dialog summary { cursor:pointer; color:var(--echo-text-medium); font-size:.8125rem; }
 .create-project-dialog details[open] > :not(summary) { margin-top:1rem; }
 .create-project-dialog .create-colleague-textarea { min-height:7rem; }
-.create-project-dialog .proj-version-note { line-height:1.6; }
 @container project-workspace (max-width:760px) {
   .project-workspace-body { grid-template-columns:minmax(0,1fr); }
   .project-workspace-context { position:absolute; z-index:25; right:0; top:0; bottom:0; width:min(18rem,100%); box-shadow:var(--echo-shadow-modal); }
