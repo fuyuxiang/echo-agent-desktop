@@ -7,6 +7,8 @@ import { createUiReviewServer, reviewChromium } from "./ui-review-runtime.mjs";
 const output = mkdtempSync(join(tmpdir(), "echo-sidebar-session-"));
 const server = await createUiReviewServer(0, { freezeMotion: false });
 const base = `http://127.0.0.1:${server.httpServer.address().port}/__ui-review?surface=sidebar-scroll&variant=short`;
+/** Compact markers the sidebar shows for the states that wait on the user. */
+const WAITING_MARKERS = { "等待审批": "待审批", "等待回答": "待回答", "方案待批准": "待批准" };
 let browser;
 
 async function openTaskFilter(page) {
@@ -251,13 +253,14 @@ async function verifySessionLayout() {
         const r = element.getBoundingClientRect();
         return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
       };
-      const time = row.querySelector("time"), title = row.querySelector(".sidebar__conv-title"), heading = row.querySelector(".sidebar__conv-heading"), action = row.querySelector(".sidebar__conv-action"), status = row.querySelector(".sidebar__conv-status, .sidebar__approval-status"), pin = row.querySelector(".sidebar__conv-pin");
+      const time = row.querySelector("time"), title = row.querySelector(".sidebar__conv-title"), heading = row.querySelector(".sidebar__conv-heading"), action = row.querySelector(".sidebar__conv-action"), status = row.querySelector(".sidebar__conv-status"), badge = row.querySelector(".sidebar__approval-status"), trailing = row.querySelector(".sidebar__conv-trailing"), pin = row.querySelector(".sidebar__conv-pin");
       return {
-        id: row.dataset.sessionId, row: box(row), time: box(time), title: box(title), heading: box(heading), action: box(action), status: box(status), pin: box(pin),
+        id: row.dataset.sessionId, row: box(row), time: box(time), title: box(title), heading: box(heading), action: box(action), status: box(status), badge: box(badge), trailing: box(trailing), pin: box(pin),
         timeVisible: time && getComputedStyle(time).visibility, timeWeight: time && getComputedStyle(time).fontWeight,
         titleWeight: getComputedStyle(title).fontWeight, titleSize: Number.parseFloat(getComputedStyle(title).fontSize),
         statusVisible: status && getComputedStyle(status).visibility, statusText: status?.textContent,
         statusColor: status && getComputedStyle(status).color, statusName: status?.getAttribute("aria-label"),
+        badgeText: badge?.textContent, badgeName: badge?.getAttribute("aria-label"),
         truncated: title.scrollWidth > title.clientWidth,
       };
     }));
@@ -269,53 +272,55 @@ async function verifySessionLayout() {
       assert.ok(Math.abs(item.titleSize - fontSize) < 0.01, "titles must use the 13px base and respect the font preference");
       assert.equal(item.titleWeight, item.id === "sidebar-task-0" ? "500" : "400");
       assert.ok(item.row.height >= 32 && item.row.height <= 64, "rows must retain the confirmed 32px minimum and adapt to enlarged text");
-      assert.ok(item.heading.right <= item.action.left - 1, "the menu must have its own space beside the title and metadata");
-      const parts = [item.title, item.pin, item.status, item.time, item.action].filter(Boolean);
-      for (const part of parts) {
-        assert.ok(part.left >= item.row.left && part.right <= item.row.right && part.top >= item.row.top && part.bottom <= item.row.bottom, "content must stay inside the row");
+      assert.ok(item.heading.right <= item.action.left - 1, "the menu must not cover the title and its markers");
+      const parts = [["title", item.title], ["pin", item.pin], ["status", item.status], ["badge", item.badge], ["time", item.time], ["action", item.action]].filter(([, part]) => part);
+      for (const [name, part] of parts) {
+        assert.ok(part.left >= item.row.left && part.right <= item.row.right && part.top >= item.row.top && part.bottom <= item.row.bottom,
+          `content must stay inside the row (${item.id}/${name})`);
       }
-      const headingParts = [item.title, item.pin, item.statusName === "等待审批" ? null : item.status].filter(Boolean);
+      const headingParts = [item.title, item.status, item.pin].filter(Boolean);
       for (let index = 0; index < headingParts.length; index++) {
-        assert.ok(Math.abs(center(headingParts[index]) - center(item.heading)) < 0.75, `${item.id}: title, pin and status must stay on the same line`);
-        if (index) assert.ok(headingParts[index].left >= headingParts[index - 1].right + 1, "title, pin and status must not overlap");
+        assert.ok(Math.abs(center(headingParts[index]) - center(item.heading)) < 0.75, `${item.id}: title, marker and pin must stay on the same line`);
+        if (index) assert.ok(headingParts[index].left >= headingParts[index - 1].right + 1, "title, marker and pin must not overlap");
       }
       assert.ok(Math.abs(center(item.action) - center(item.row)) < 0.75, "menu buttons must stay centered in the row");
+      // The trailing slot owns the right edge of the row in every state.
+      assert.ok(Math.abs(item.trailing.right - (item.row.right - 12)) < 0.5, "the trailing slot must sit on the content edge");
+      assert.ok(Math.abs(item.action.right - item.trailing.right) < 0.5, "the action must own the trailing slot");
+      const meta = item.time ?? item.badge;
+      if (meta) {
+        assert.ok(Math.abs(meta.right - item.trailing.right) < 0.5, "the trailing content must align with the content edge");
+      }
       if (item.time) {
         assert.equal(item.timeVisible, "visible");
         assert.equal(item.timeWeight, "400");
-        assert.ok(item.time.right <= item.action.left - 1, "timestamps must not overlap the menu");
-        if (item.time.top >= item.heading.bottom) {
-          if (item.statusName === "等待审批" && item.status.top >= item.heading.bottom && Math.abs(center(item.status) - center(item.time)) < 1) {
-            assert.ok(Math.abs(item.status.left - item.title.left) < 1 && item.time.left >= item.status.right + 1,
-              "approval and timestamp metadata must share a second line aligned with the title");
-          } else {
-            assert.ok(Math.abs(item.time.left - item.title.left) < 1, `${item.id} at ${width}px/${fontSize}px: second-line time must align with the title`);
-          }
-          assert.ok(item.time.top - item.heading.bottom <= 4, "the second line must stay close to the title");
-        } else {
-          assert.ok(Math.abs(center(item.time) - center(item.heading)) < 0.75 && item.time.left >= item.heading.right + 1, "single-line timestamps must sit beside the title metadata");
-        }
+        assert.ok(item.time.top < item.heading.bottom, `${item.id} at ${width}px/${fontSize}px: timestamps must stay on the title line`);
+        assert.ok(Math.abs(center(item.time) - center(item.heading)) < 0.75 && item.time.left >= item.heading.right + 1, "single-line timestamps must sit beside the title metadata");
+      }
+      if (item.badge) {
+        assert.ok(WAITING_MARKERS[item.badgeName], "waiting badges must keep their full wording");
+        assert.equal(item.badgeText, WAITING_MARKERS[item.badgeName], "waiting states must show their compact marker");
+        assert.ok(item.badge.width > 20, "waiting markers must stay readable");
+        assert.ok(item.time === null, "a waiting task must give its trailing slot to the badge");
       }
       if (item.status) {
-        if (item.statusName === "等待审批") {
-          assert.equal(item.statusText, "等待审批", "pending approvals must be discoverable without hover");
-        } else {
-          assert.equal(item.status.width, 6, "other statuses must consume only the dot width");
-          assert.equal(item.statusText, "", "other statuses remain quiet");
-        }
+        assert.equal(item.status.width, 6, "other statuses must consume only the dot width");
+        assert.equal(item.statusText, "", "other statuses remain quiet");
         assert.ok(item.statusName, "status must have an accessible name");
         assert.equal(item.statusVisible, "visible");
       }
     }
     assert.ok(before.some(item => item.truncated), "fixture must exercise truncated titles");
-    assert.equal(new Set(before.filter(item => item.status && item.statusName !== "等待审批").map(item => item.statusColor)).size, 4, "running, waiting, failed and paused dots must remain distinguishable in both themes");
+    assert.equal(new Set(before.filter(item => item.status).map(item => item.statusColor)).size, 3, "running, failed and paused dots must remain distinguishable in both themes");
     assert.equal(before.find(item => item.id === "sidebar-task-0").status, null, "completed history must stay quiet");
     assert.equal(before.find(item => item.id === "sidebar-task-4").time, null, "missing dates must not create a placeholder");
+    assert.equal(before.find(item => item.id === "sidebar-task-1").time, null, "a waiting task must give its trailing slot to the badge");
     const active = page.locator('[data-session-id="sidebar-task-0"]');
     const working = page.locator('[data-session-id="sidebar-task-2"]');
     const project = before.find(item => item.id === "sidebar-project-session");
-    if (fontSize === 18 && width <= 264) assert.ok(project.time.top >= project.heading.bottom, "narrow project rows with enlarged text must move timestamps below the title");
-    if (width >= 360) assert.ok(project.time.left >= project.heading.right, "roomy rows must stay on one line");
+    assert.ok(project.time === null, "a waiting project row keeps the trailing slot for the badge");
+    assert.ok(project.badge.width > 20, "waiting project rows keep their compact marker");
+    if (width >= 360) assert.ok(before.find(item => item.id === "sidebar-task-2").time.left >= before.find(item => item.id === "sidebar-task-2").heading.right, "roomy rows must stay on one line");
     const suffix = `${width}-${theme}-${fontSize}`;
     await page.locator(".sidebar").screenshot({ path: join(output, `sidebar-${suffix}.png`) });
 
@@ -323,7 +328,8 @@ async function verifySessionLayout() {
     await page.getByRole("tooltip").filter({ hasText: /^运行中$/ }).waitFor();
     await page.mouse.move(900, 0);
     await working.locator(".sidebar__conv-select").focus();
-    await page.getByRole("tooltip").filter({ hasText: "北京今天天气怎么样 · 运行中" }).waitFor();
+    const rowHint = await page.getByRole("tooltip").filter({ hasText: "北京今天天气怎么样" }).textContent();
+    assert.ok(rowHint.includes("最后更新："), "the row hint must carry the absolute update time");
     await page.keyboard.press("Escape");
     await page.evaluate(() => document.activeElement?.blur());
 
@@ -362,13 +368,15 @@ async function verifySessionLayout() {
     await resizeSidebar(240);
     const resized = (await geometry()).find(item => item.id === "sidebar-project-session");
     assert.ok(resized.title.width >= 4 * resized.titleSize, "resizing must immediately preserve project title readability");
-    assert.ok(resized.time.right <= resized.action.left - 1, "resizing must preserve timestamps beside the menu");
+    const resizedTask = (await geometry()).find(item => item.id === "sidebar-task-2");
+    assert.ok(resizedTask.time && Math.abs(resizedTask.time.right - resizedTask.action.right) < 0.5,
+      "resizing must keep the action in the timestamp slot");
     await resizeSidebar(width);
     assert.deepEqual((await geometry()).find(item => item.id === "sidebar-project-session"), project, "resizing back must restore the original layout");
     assert.deepEqual(errors, []);
     await page.close();
   }
-  console.log(`Sidebar session UI passed: readable adaptive rows, approval badges, quiet status dots, accessible tooltips, live updates, timestamps, long titles, pinned project sessions, resizing, keyboard menus and reduced motion at 220/240/248/264/360/400px, 11/13/18px fonts in light/dark themes. Screenshots: ${output}`);
+  console.log(`Sidebar session UI passed: single-line adaptive rows, waiting badges in the trailing slot, quiet status dots, accessible tooltips, live updates, timestamps, long titles, pinned project sessions, resizing, keyboard menus and reduced motion at 220/240/248/264/360/400px, 11/13/18px fonts in light/dark themes. Screenshots: ${output}`);
 }
 
 try {

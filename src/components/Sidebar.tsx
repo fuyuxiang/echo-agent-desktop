@@ -86,6 +86,15 @@ function useSidebarTime(): number {
   return now;
 }
 
+/** Compact markers for the states that wait on the user. The full wording
+ *  stays in the tooltip and the accessible name. */
+function waitingMarker(status: SessionStatus | undefined): string | undefined {
+  if (status === "awaiting_permission") return "待审批";
+  if (status === "awaiting_answer") return "待回答";
+  if (status === "awaiting_approval") return "待批准";
+  return undefined;
+}
+
 const ACTIVE_STATUS_META: Partial<Record<SessionStatus, { label: string; className: string }>> = {
   working: { label: "运行中", className: "working" },
   planning: { label: "规划中", className: "planning" },
@@ -1019,7 +1028,13 @@ export function Sidebar({
     const continuation = s.continuation
       ? `接续自 ${allSessions.find(row => row.sessionId === s.continuation?.parentSessionId)?.title || s.continuation.parentTitle}`
       : s.sessionKind === "fork" ? "接续对话" : "";
-    const description = [sessionTitle, continuation, s.status && ACTIVE_STATUS_META[s.status]?.label].filter(Boolean).join(" · ");
+    const statusLabel = s.status ? ACTIVE_STATUS_META[s.status]?.label : undefined;
+    const description = [sessionTitle, continuation, statusLabel].filter(Boolean).join(" · ");
+    // A task that waits on the user outranks the timestamp: it takes the
+    // trailing slot and shows its compact badge there.
+    const waiting = isWaitingForUser(s.status);
+    const absoluteTime = s.updatedAt ? new Date(s.updatedAt).toLocaleString("zh-CN", { hour12: false }) : "";
+    const rowHint = [sessionTitle, continuation, statusLabel, absoluteTime ? `最后更新：${absoluteTime}` : ""].filter(Boolean).join("\n");
     const active = !activeNav && s.sessionId === currentSessionId;
     const selecting = batchMode && !projectId;
     const manageable = selecting && canBatchManage(s);
@@ -1039,14 +1054,8 @@ export function Sidebar({
           <span className="sidebar__conv-heading">
             <span className="sidebar__conv-title">{sessionTitle}</span>
             {s.pinned && <PinFilledIcon size="sm" className="sidebar__conv-pin" />}
-            {s.status !== "awaiting_permission" && <SessionStatusIndicator status={s.status} />}
+            {!waiting && <SessionStatusIndicator status={s.status} />}
           </span>
-          {s.status === "awaiting_permission" && <span className="sidebar__approval-status" role="img" aria-label="等待审批" title={updated ? `等待审批 · ${updated}` : "等待审批"}>等待审批</span>}
-          {/* An actionable state takes precedence over the relative time. */}
-          {updated && s.updatedAt && s.status !== "awaiting_permission" && (
-            <time className="sidebar__conv-time" dateTime={s.updatedAt}
-              title={`最后更新：${new Date(s.updatedAt).toLocaleString("zh-CN", { hour12: false })}`}>{updated}</time>
-          )}
         </span>
       </span>
     );
@@ -1058,6 +1067,7 @@ export function Sidebar({
         className={
           "sidebar__conv" +
           (!selecting && active ? " sidebar__conv--active" : "") +
+          (waiting ? " sidebar__conv--waiting" : "") +
           (selecting ? " sidebar__conv--selecting" : "") +
           (checked ? " sidebar__conv--selected" : "") +
           (s.pinned ? " sidebar__conv--pinned" : "")
@@ -1071,23 +1081,35 @@ export function Sidebar({
           type="button"
           onClick={() => onSelect(s.sessionId, s.cwd)}
           title={description}
+          data-tip={rowHint}
           aria-label={[description, updated].filter(Boolean).join(" · ")}
           aria-current={active ? "page" : undefined}
           className="sidebar__conv-select"
         >
           {rowContent}
         </button>}
-        {!selecting && <button
-          type="button"
-          className="sidebar__conv-action"
-          aria-label={`${s.title || "未命名会话"}的会话操作`}
-          aria-haspopup="menu"
-          aria-expanded={contextMenu?.sessionId === s.sessionId}
-          data-tip="会话操作"
-          onClick={(event) => openSessionMenu(event, s, projectId)}
-        >
-          <MoreDotsIcon size="sm" />
-        </button>}
+        <span className="sidebar__conv-trailing">
+          {/* A state that waits on the user outranks the timestamp: both live
+           * in the same trailing slot and the action takes that slot on hover. */}
+          {waiting
+            ? <span className="sidebar__approval-status" role="img" aria-label={statusLabel}
+              title={statusLabel}>{waitingMarker(s.status)}</span>
+            : updated && s.updatedAt && (
+              <time className="sidebar__conv-time" dateTime={s.updatedAt}
+                data-tip={`最后更新：${absoluteTime}`}>{updated}</time>
+            )}
+          {!selecting && <button
+            type="button"
+            className="sidebar__conv-action"
+            aria-label={`${s.title || "未命名会话"}的会话操作`}
+            aria-haspopup="menu"
+            aria-expanded={contextMenu?.sessionId === s.sessionId}
+            data-tip="会话操作"
+            onClick={(event) => openSessionMenu(event, s, projectId)}
+          >
+            <MoreDotsIcon size="sm" />
+          </button>}
+        </span>
       </div>
     );
   };
