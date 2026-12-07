@@ -490,6 +490,8 @@ body.vscode-dark #sidebar-task-filter-menu {
   .sidebar__conv,
   .sidebar__conv-time,
   .sidebar__conv-action,
+  .sidebar__conv-pin,
+  .sidebar__conv-status,
   .sidebar__approval-status,
   .sidebar__node,
   .sidebar__node-action { transition: none; }

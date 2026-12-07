@@ -577,7 +577,7 @@ describe("Sidebar", () => {
     const time = container.querySelector("time");
     expect(time).toHaveTextContent("5分钟前");
     expect(time).toHaveAttribute("datetime", "2026-10-18T10:00:00Z");
-    expect(time).toHaveAttribute("data-tip", expect.stringContaining("最后更新："));
+    expect(time).not.toHaveAttribute("data-tip");
     // The row carries the full title and the absolute time on separate lines.
     const hint = container.querySelector(".sidebar__conv-select")?.getAttribute("data-tip") ?? "";
     expect(hint.split("\n")).toEqual(["数字会话标识", expect.stringContaining("最后更新：")]);

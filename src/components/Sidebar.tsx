@@ -1095,8 +1095,9 @@ export function Sidebar({
             ? <span className="sidebar__approval-status" role="img" aria-label={statusLabel}
               title={statusLabel}>{waitingMarker(s.status)}</span>
             : updated && s.updatedAt && (
-              <time className="sidebar__conv-time" dateTime={s.updatedAt}
-                data-tip={`最后更新：${absoluteTime}`}>{updated}</time>
+              /* The absolute time lives in the row hint; a second bubble on the
+               * timestamp itself would repeat it while the row is hovered. */
+              <time className="sidebar__conv-time" dateTime={s.updatedAt}>{updated}</time>
             )}
           {!selecting && <button
             type="button"

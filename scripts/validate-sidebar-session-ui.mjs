@@ -325,7 +325,10 @@ async function verifySessionLayout() {
     await page.locator(".sidebar").screenshot({ path: join(output, `sidebar-${suffix}.png`) });
 
     await working.locator(".sidebar__conv-status").hover();
-    await page.getByRole("tooltip").filter({ hasText: /^运行中$/ }).waitFor();
+    // The status marker steps aside for the title, so its wording arrives
+    // through the row hint instead of a second bubble.
+    const statusHint = await page.getByRole("tooltip").filter({ hasText: "运行中" }).textContent();
+    assert.ok(statusHint.includes("北京今天天气怎么样"), "the row hint must name the task");
     await page.mouse.move(900, 0);
     await working.locator(".sidebar__conv-select").focus();
     const rowHint = await page.getByRole("tooltip").filter({ hasText: "北京今天天气怎么样" }).textContent();
@@ -336,18 +339,29 @@ async function verifySessionLayout() {
     await active.hover();
     await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-session-id="sidebar-task-0"] .sidebar__conv-action')).opacity === "1");
     const selectedBackground = await active.evaluate(element => getComputedStyle(element).backgroundColor);
+    // Hovering hands the timestamp slot and the marker column to the title,
+    // while the row height and the action keep their place.
+    const hovered = (await geometry()).find(item => item.id === "sidebar-task-0");
+    const resting = before.find(item => item.id === "sidebar-task-0");
+    assert.ok(hovered.title.width > resting.title.width, "hover must give the timestamp slot to the title");
+    assert.equal(hovered.title.left, resting.title.left, "hover must keep the title anchored");
+    assert.equal(hovered.action.right, resting.action.right, "hover must keep the action in place");
+    assert.equal(hovered.row.height, resting.row.height, "hover must not change the row height");
     await page.mouse.move(900, 0);
     await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-session-id="sidebar-task-0"] .sidebar__conv-action')).opacity === "0");
+    await page.waitForTimeout(250);
     assert.equal(await active.evaluate(element => getComputedStyle(element).backgroundColor), selectedBackground, "selected background must stay consistent on hover");
-    assert.deepEqual(await geometry(), before, "hover and focus must not move titles, dots or timestamps");
+    assert.deepEqual(await geometry(), before, "leaving the row must restore the resting layout");
     await working.locator(".sidebar__conv-select").focus();
     await page.keyboard.press("Tab");
     assert.equal(await working.locator(".sidebar__conv-action").evaluate(element => element === document.activeElement), true, "Tab must reach the adjacent menu button");
     await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-session-id="sidebar-task-2"] .sidebar__conv-action')).opacity === "1");
     await page.keyboard.press("Enter");
     await page.getByRole("menu").waitFor();
-    assert.equal(await working.locator("time").isVisible(), true);
-    assert.equal(await working.locator(".sidebar__conv-status").isVisible(), true);
+    assert.equal(await working.locator("time").evaluate(element => element.getBoundingClientRect().width), 0,
+      "the focused row must hand its timestamp slot to the title");
+    assert.equal(await working.locator(".sidebar__conv-status").evaluate(element => element.getBoundingClientRect().width), 0,
+      "the focused row must let the status marker step aside");
     await page.keyboard.press("Escape");
     await page.waitForFunction(() => document.querySelector('[data-session-id="sidebar-task-2"] .sidebar__conv-action') === document.activeElement);
 
@@ -359,7 +373,7 @@ async function verifySessionLayout() {
       const { useSessionsStore } = await import("/src/stores/sessions-store.ts");
       useSessionsStore.getState().upsert({ sessionId: "sidebar-task-2", status: "failed" });
     });
-    await working.getByRole("img", { name: "失败", exact: true }).waitFor();
+    await working.getByRole("img", { name: "失败", exact: true }).waitFor({ state: "attached" });
     assert.equal(await working.locator(".sidebar__conv-select").getAttribute("title"), "北京今天天气怎么样 · 失败");
     assert.equal((await geometry()).find(item => item.id === "sidebar-task-2").row.height, before.find(item => item.id === "sidebar-task-2").row.height, "live status updates must not grow the row");
     // Reflow an existing sidebar in both directions; no remount or reload is
