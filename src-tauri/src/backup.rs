@@ -37,6 +37,7 @@ const FILES: &[&str] = &[
     crate::legacy_workspace::LEASE_FILE,
     "coding-external-tool-leases.recoveries.jsonl",
     crate::desktop_preferences::BACKUP_ENTRY,
+    crate::assistant::BACKUP_ENTRY,
 ];
 const DIRS: &[&str] = &[
     "knowledge-traces",
@@ -58,6 +59,7 @@ const DIRS: &[&str] = &[
 pub const UI_KEYS: &[&str] = &[
     "echoagent.projects",
     "echoagent.drafts.v1",
+    "echoagent.side-chats.v1",
     "echoagent.recovery-session.v1",
     "echoagent.group-drafts.v1",
     "echoagent.group-read.v1",
@@ -499,6 +501,9 @@ fn export_with_artifacts(
             };
             let (bytes, sha256) = if name == crate::desktop_preferences::BACKUP_ENTRY {
                 let portable = crate::desktop_preferences::backup_payload(file.path())?;
+                copy_hash(portable.as_slice(), &mut zip, MAX_TOTAL - total)?
+            } else if name == crate::assistant::BACKUP_ENTRY {
+                let portable = crate::assistant::portable_preferences(file.path())?;
                 copy_hash(portable.as_slice(), &mut zip, MAX_TOTAL - total)?
             } else {
                 let path = sqlite_snapshot
@@ -1306,6 +1311,9 @@ fn prepare_file(
     }
     if project_conversation_entry(name, "conversation.sqlite") {
         return crate::project_chat::prepare_restore(path);
+    }
+    if name == crate::assistant::BACKUP_ENTRY {
+        return crate::assistant::prepare_restore(path, &source_path(home, app_data, name));
     }
     if name == crate::desktop_preferences::BACKUP_ENTRY {
         return crate::desktop_preferences::prepare_restore(

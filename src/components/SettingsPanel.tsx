@@ -38,6 +38,7 @@ import { useModalFocus } from "@/lib/use-modal-focus";
 import { useAppDialog } from "./AppDialog";
 import { useSessionsStore } from "@/stores/sessions-store";
 import { SettingsDraftContext, type SettingsDraftState } from "@/lib/settings-drafts";
+import { AssistantSettings } from "./AssistantSettings";
 import { SettingsSearch } from "./SettingsSearch";
 import { Button } from "./Button";
 import { KeyboardShortcutsPanel } from "./KeyboardShortcutsPanel";
@@ -48,6 +49,7 @@ export type SettingsSectionId =
   | "notify-channels"
   | "weixin-channel"
   | "general"
+  | "assistant"
   | "agent-settings"
   | "shortcuts"
   | "memory"
@@ -77,6 +79,7 @@ interface NavGroup {
 const NAV_GROUPS: NavGroup[] = [
   { label: "偏好", items: [
     { id: "general", label: "通用", icon: SettingsIcon },
+    { id: "assistant", label: "我的助理", icon: MessageCircle },
     { id: "shortcuts", label: "快捷键", icon: Keyboard },
     { id: "notify-channels", label: "通知", icon: Bell },
   ] },
@@ -120,6 +123,7 @@ export function SettingsPanel({
   initialSection = "general",
   initialModelId,
   initialTarget,
+  assistantSetup = false,
   onRestoreSession,
   sessionHistory,
   onDeleteSession,
@@ -141,6 +145,7 @@ export function SettingsPanel({
   initialSection?: SettingsSectionId;
   initialModelId?: string;
   initialTarget?: SettingsDirectTarget;
+  assistantSetup?: boolean;
   sessionHistory?: SessionHistoryControls;
   onRestoreSession?: (sessionId: string, archived: boolean, cwd?: string) => Promise<void>;
   onDeleteSession?: (sessionId: string, cwd?: string) => Promise<void>;
@@ -214,9 +219,11 @@ export function SettingsPanel({
     });
   };
   const requestClose = () => confirmLeave(onClose);
-  const modalRef = useModalFocus<HTMLDivElement>(open, requestClose, undefined, () => initialTarget
-    ? document.querySelector<HTMLElement>(`[data-settings-return-focus="${initialTarget}"]`)
-    : null);
+  const modalRef = useModalFocus<HTMLDivElement>(open, requestClose, undefined, () => {
+    if (assistantSetup) return document.querySelector<HTMLElement>(".chatview .echo-composer__input")
+      ?? document.querySelector<HTMLElement>('.sidebar__nav-item[aria-label="我的助理"]');
+    return initialTarget ? document.querySelector<HTMLElement>(`[data-settings-return-focus="${initialTarget}"]`) : null;
+  });
   const archivedCount = useSessionsStore((state) => state.independent
     .filter((session) => session.archived && !session.hidden).length);
 
@@ -413,6 +420,14 @@ export function SettingsPanel({
                 <SettingsSection title="微信连接" desc="在微信继续任务时，电脑需联网且 EchoAgent 正在运行。"><WeixinChannelPanel onToast={onToast} /></SettingsSection>
               ) : active === "cloud-storage" ? (
                 <SettingsSection title="云存储" desc="连接 WebDAV 浏览和传输文件，仅在手动操作时上传本地资料。"><CloudStoragePanel onToast={onToast} onUnsavedChange={setCloudDirty} /></SettingsSection>
+              ) : active === "assistant" ? (
+                <SettingsSection className="settings-section--preferences" title="我的助理" desc="这些偏好同时适用于桌面和微信。" actions={assistantSetup && (
+                  <Button size="compact" variant="ghost" onClick={requestClose}>
+                    <ArrowLeft size={14} aria-hidden="true" />返回会话
+                  </Button>
+                )}>
+                  <AssistantSettings firstUse={assistantSetup} onSaved={assistantSetup ? onClose : undefined} />
+                </SettingsSection>
               ) : active === "general" ? (
                 <GeneralSettingsPanel />
               ) : active === "shortcuts" ? (
