@@ -206,11 +206,10 @@ async function validateNewSideChat(browser) {
   const launcher = workspace.getByRole("region", { name: "新标签页", exact: true });
   const side = workspace.getByRole("region", { name: "侧边聊天", exact: true });
   const input = side.getByRole("textbox", { name: "侧边聊天输入" });
-  const first = workspace.getByRole("tab", { name: "侧边聊天", exact: true });
+  const first = workspace.getByRole("tab", { name: "回应问候", exact: true });
   const second = workspace.getByRole("tab", { name: "侧边聊天 2", exact: true });
   const newChat = () => launcher.getByRole("button", { name: "侧边聊天", exact: true }).click();
   const newTab = () => workspace.getByRole("button", { name: "新标签页", exact: true }).click();
-  const saved = launcher.getByRole("region", { name: "已保存的侧边聊天", exact: true });
   try {
     await page.goto(base);
     const expand = page.getByRole("button", { name: "展开工作区", exact: true });
@@ -220,6 +219,11 @@ async function validateNewSideChat(browser) {
     await input.fill("第一条侧边会话的消息");
     await input.press("Enter");
     await side.getByText("侧边聊天回复", { exact: true }).waitFor();
+    await page.evaluate(async () => {
+      const { useSessionsStore } = await import("/src/stores/sessions-store.ts");
+      useSessionsStore.getState().upsert({ sessionId: "review-workspace-side-chat", title: "回应问候" });
+    });
+    await first.waitFor();
     await input.fill("第一条草稿");
 
     await newTab();
@@ -238,14 +242,34 @@ async function validateNewSideChat(browser) {
     await workspace.getByRole("button", { name: "关闭标签 侧边聊天 2", exact: true }).click();
     await second.waitFor({ state: "hidden" });
     assert.equal(await first.getAttribute("aria-selected"), "true");
+    assert.equal(await input.inputValue(), "第一条草稿");
     await newTab();
-    await saved.getByRole("button", { name: "侧边聊天 2", exact: true }).click();
-    assert.equal(await input.inputValue(), "第二条草稿");
+    assert.equal(await launcher.getByText("已保存的侧边聊天", { exact: true }).count(), 0);
+    await newChat();
+    await second.waitFor();
+    assert.equal(await input.inputValue(), "");
+    await input.fill("重新创建的草稿");
     await page.reload();
     await second.waitFor();
     assert.equal(await second.getAttribute("aria-selected"), "true");
-    assert.equal(await input.inputValue(), "第二条草稿");
-    assert.equal(await first.count(), 1);
+    assert.equal(await input.inputValue(), "重新创建的草稿");
+    await workspace.getByRole("button", { name: "关闭标签 侧边聊天 2", exact: true }).click();
+    await workspace.getByRole("tab", { name: /^(回应问候|侧边聊天)$/ }).waitFor();
+    await page.evaluate(() => { window.workspaceAuditHoldSideTurn = true; });
+    await input.fill("正在生成时关闭");
+    await input.press("Enter");
+    await page.waitForFunction(() => Boolean(window.workspaceAuditReleaseSideTurn));
+    await workspace.getByRole("button", { name: /^关闭标签 (回应问候|侧边聊天)$/ }).click();
+    await workspace.waitFor({ state: "hidden" });
+    assert.equal(await page.getByRole("alertdialog").count(), 0);
+    assert.deepEqual(await page.evaluate(() => window.workbenchCalls
+      .filter(call => call.command === "agent_delete_session").map(call => call.args.sessionId)), ["review-workspace-side-chat"]);
+    assert.equal(await page.locator(".chatview__main").isVisible(), true);
+    await expand.click();
+    await newChat();
+    assert.equal(await input.inputValue(), "");
+    assert.equal(await side.getByText("正在生成时关闭", { exact: true }).count(), 0);
+    assert.equal(await first.count(), 0);
   } finally {
     await page.close();
   }
@@ -496,5 +520,5 @@ try {
   await page.screenshot({ path: join(output, "independent-toolbar.png") });
   assert.deepEqual(errors, []);
   writeFileSync(join(output, "geometry.json"), JSON.stringify(evidence, null, 2));
-  console.log(`Side chat passed reply selection actions, ${evidence.length} layouts, independent permissions/usage, permission confirmation, multiline drafts, recovery/retry, history following and deletion recovery. Evidence: ${output}`);
+  console.log(`Side chat passed independent tabs, direct close, reply selection actions, ${evidence.length} layouts, independent permissions/usage, permission confirmation, multiline drafts, recovery/retry, history following and deletion recovery. Evidence: ${output}`);
 } finally { await browser?.close(); await server.close(); }

@@ -61,8 +61,6 @@ export interface UseUnifiedTabsOptions {
   resetKey?: string;
   persist?: boolean;
   tools?: Partial<Record<WorkspaceView, string>>;
-  sideChatThreadId?: string;
-  sideChatLabel?: string;
   /** 是否启用自动开标签（面板关闭时可禁用）。 */
   enabled: boolean;
   /** 当前激活的视图。 */
@@ -79,7 +77,6 @@ export interface UseUnifiedTabsOptions {
   onArtifactSelect: (id?: string) => void;
   onFileSelect?: (path?: string) => void;
   onBrowserUrlChange?: (url?: string) => void;
-  onSideChatSelect?: (threadId: string) => void;
   /** 所有标签关闭时的钩子（面板可借此收起）。 */
   onAllTabsClosed?: () => void;
 }
@@ -169,13 +166,6 @@ function shouldSuppressRecentlyClosedAutoOpen(
 export function deriveActiveTab(options: UseUnifiedTabsOptions): UnifiedTab | null {
   const { currentView } = options;
   const tool = options.tools?.[currentView];
-  if (currentView === "sideChat" && options.sideChatThreadId) {
-    return {
-      id: `tool:sideChat:${options.sideChatThreadId}`, kind: "tool",
-      label: options.sideChatLabel ?? "侧边聊天", viewWhenActive: currentView,
-      sideChatThreadId: options.sideChatThreadId,
-    };
-  }
   if (tool) return { id: `tool:${currentView}`, kind: "tool", label: tool, viewWhenActive: currentView };
   if (currentView === "artifacts") {
     const id = options.selectedArtifactId;
@@ -260,7 +250,6 @@ function isTabStillValid(
 
 /** 应用某个 tab 的 selection 到对应视图（切 view + 设 selection）。 */
 function activateTab(tab: UnifiedTab, options: UseUnifiedTabsOptions): void {
-  if (tab.sideChatThreadId) options.onSideChatSelect?.(tab.sideChatThreadId);
   if (options.currentView !== tab.viewWhenActive)
     options.onViewChange(tab.viewWhenActive);
   switch (tab.kind) {
@@ -315,7 +304,7 @@ function cloneTabs(tabs: UnifiedTab[]): UnifiedTab[] {
   return tabs.map((tab) => ({ ...tab }));
 }
 
-function restoreSessionTabs(resetKey?: string, persist?: boolean, sideChatThreadId?: string): UnifiedTab[] {
+function restoreSessionTabs(resetKey?: string, persist?: boolean): UnifiedTab[] {
   if (resetKey === undefined) return [];
   const saved = persist ? getWorkspacePresentation<UnifiedTab[]>(resetKey, "tabs") : undefined;
   const cached = persist
@@ -325,8 +314,8 @@ function restoreSessionTabs(resetKey?: string, persist?: boolean, sideChatThread
   // refresh LRU position
   sessionTabsCache.delete(resetKey);
   sessionTabsCache.set(resetKey, cached);
-  const owned = filterTabsByOwner(cloneTabs(cached), resetKey).map(tab => tab.id === "tool:sideChat" && sideChatThreadId
-    ? { ...tab, id: `tool:sideChat:${sideChatThreadId}`, sideChatThreadId } : tab);
+  // Side-chat tabs now come from the parent session's conversation state.
+  const owned = filterTabsByOwner(cloneTabs(cached), resetKey).filter(tab => tab.viewWhenActive !== "sideChat");
   // Earlier versions stored Git as a separate tool tab. Keep its position in the merged changes view.
   if (!persist || !owned.some(tab => tab.id === "tool:git")) return owned;
   const migrated = owned.map(tab => tab.id === "tool:git"
@@ -404,7 +393,7 @@ export function useUnifiedTabs(
 ): UseUnifiedTabsResult {
   const initialOpenTabsRef = useRef<UnifiedTab[] | undefined>(undefined);
   if (initialOpenTabsRef.current === undefined)
-    initialOpenTabsRef.current = restoreSessionTabs(options.resetKey, options.persist, options.sideChatThreadId);
+    initialOpenTabsRef.current = restoreSessionTabs(options.resetKey, options.persist);
   const [openTabs, setOpenTabs] = useState<UnifiedTab[]>(
     () => initialOpenTabsRef.current ?? [],
   );
@@ -441,7 +430,7 @@ export function useUnifiedTabs(
     if (prevKey === nextKey) return;
     saveSessionTabs(prevKey, openTabsRef.current, optionsRef.current.persist);
     prevResetKeyRef.current = nextKey;
-    const restored = restoreSessionTabs(nextKey, optionsRef.current.persist, optionsRef.current.sideChatThreadId);
+    const restored = restoreSessionTabs(nextKey, optionsRef.current.persist);
     setOpenTabs(restored);
     skipNextAutoOpenRef.current = true;
     recentlyClosedTabSignaturesRef.current.clear();
@@ -459,8 +448,6 @@ export function useUnifiedTabs(
       options.artifacts,
       options.changes,
       options.tools,
-      options.sideChatThreadId,
-      options.sideChatLabel,
     ],
   );
   const activeTabId = activeTabCandidate?.id;
@@ -489,15 +476,11 @@ export function useUnifiedTabs(
       ownerKey: options.resetKey,
     };
     setOpenTabs((prev) => {
-      let existingIdx = prev.findIndex(t => t.id === candidateWithOwner.id);
-      if (existingIdx === -1 && candidateWithOwner.sideChatThreadId) {
-        existingIdx = prev.findIndex(t => t.id === "tool:sideChat");
-      }
+      const existingIdx = prev.findIndex(t => t.id === candidateWithOwner.id);
       if (existingIdx === -1) return [...prev, candidateWithOwner];
       const existing = prev[existingIdx];
       if (
         existing.label === candidateWithOwner.label &&
-        existing.id === candidateWithOwner.id &&
         existing.subtitle === candidateWithOwner.subtitle &&
         existing.browserUrl === candidateWithOwner.browserUrl &&
         existing.filePath === candidateWithOwner.filePath &&
