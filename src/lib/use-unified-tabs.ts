@@ -61,8 +61,8 @@ export interface UseUnifiedTabsOptions {
   resetKey?: string;
   persist?: boolean;
   tools?: Partial<Record<WorkspaceView, string>>;
-  toolIds?: Partial<Record<WorkspaceView, string>>;
   sideChatThreadId?: string;
+  sideChatLabel?: string;
   /** 是否启用自动开标签（面板关闭时可禁用）。 */
   enabled: boolean;
   /** 当前激活的视图。 */
@@ -169,13 +169,14 @@ function shouldSuppressRecentlyClosedAutoOpen(
 export function deriveActiveTab(options: UseUnifiedTabsOptions): UnifiedTab | null {
   const { currentView } = options;
   const tool = options.tools?.[currentView];
-  if (tool) return {
-    id: options.toolIds?.[currentView] ?? `tool:${currentView}`,
-    kind: "tool",
-    label: tool,
-    viewWhenActive: currentView,
-    ...(currentView === "sideChat" && options.sideChatThreadId ? { sideChatThreadId: options.sideChatThreadId } : {}),
-  };
+  if (currentView === "sideChat" && options.sideChatThreadId) {
+    return {
+      id: `tool:sideChat:${options.sideChatThreadId}`, kind: "tool",
+      label: options.sideChatLabel ?? "侧边聊天", viewWhenActive: currentView,
+      sideChatThreadId: options.sideChatThreadId,
+    };
+  }
+  if (tool) return { id: `tool:${currentView}`, kind: "tool", label: tool, viewWhenActive: currentView };
   if (currentView === "artifacts") {
     const id = options.selectedArtifactId;
     if (!id) return null;
@@ -458,8 +459,8 @@ export function useUnifiedTabs(
       options.artifacts,
       options.changes,
       options.tools,
-      options.toolIds,
       options.sideChatThreadId,
+      options.sideChatLabel,
     ],
   );
   const activeTabId = activeTabCandidate?.id;
@@ -488,12 +489,15 @@ export function useUnifiedTabs(
       ownerKey: options.resetKey,
     };
     setOpenTabs((prev) => {
-      const existingIdx = prev.findIndex(t => t.id === candidateWithOwner.id
-        || t.id === "tool:sideChat" && Boolean(candidateWithOwner.sideChatThreadId));
+      let existingIdx = prev.findIndex(t => t.id === candidateWithOwner.id);
+      if (existingIdx === -1 && candidateWithOwner.sideChatThreadId) {
+        existingIdx = prev.findIndex(t => t.id === "tool:sideChat");
+      }
       if (existingIdx === -1) return [...prev, candidateWithOwner];
       const existing = prev[existingIdx];
       if (
         existing.label === candidateWithOwner.label &&
+        existing.id === candidateWithOwner.id &&
         existing.subtitle === candidateWithOwner.subtitle &&
         existing.browserUrl === candidateWithOwner.browserUrl &&
         existing.filePath === candidateWithOwner.filePath &&
@@ -539,51 +543,50 @@ export function useUnifiedTabs(
 
   const closeTab = useCallback(
     (id: string) => {
-      setOpenTabs((prev) => {
-        const index = prev.findIndex((t) => t.id === id);
-        if (index === -1) return prev;
-        const closingTab = prev[index];
-        const isActive = activeTabId === id;
-        const opts = optionsRef.current;
+      const prev = openTabsRef.current;
+      const index = prev.findIndex((t) => t.id === id);
+      if (index === -1) return;
+      const closingTab = prev[index];
+      const isActive = activeTabId === id;
+      const opts = optionsRef.current;
 
-        // 关闭 preview 标签时，联动关闭同源的 artifact 标签（对齐 EchoAgent）。
-        const linkedArtifactTabIds: string[] = [];
-        if (closingTab.kind === "browser" && opts.selectedArtifactId) {
-          for (const t of prev) {
-            if (
-              t.id !== id &&
-              (t.kind === "artifact" || t.kind === "changes") &&
-              t.artifactId === opts.selectedArtifactId
-            )
-              linkedArtifactTabIds.push(t.id);
-          }
-        }
-        const idsToRemove = new Set([id, ...linkedArtifactTabIds]);
-        rememberRecentlyClosedTabs(
-          recentlyClosedTabSignaturesRef.current,
-          prev.filter((t) => idsToRemove.has(t.id)),
-        );
-        const next = prev.filter((t) => !idsToRemove.has(t.id));
-        if (next.length === 0) {
-          clearAllSelections(opts);
-          opts.onAllTabsClosed?.();
+      // 关闭 preview 标签时，联动关闭同源的 artifact 标签（对齐 EchoAgent）。
+      const linkedArtifactTabIds: string[] = [];
+      if (closingTab.kind === "browser" && opts.selectedArtifactId) {
+        for (const t of prev) {
           if (
-            closingTab.kind === "browser" &&
-            opts.currentView === "browser"
+            t.id !== id &&
+            (t.kind === "artifact" || t.kind === "changes") &&
+            t.artifactId === opts.selectedArtifactId
           )
-            opts.onViewChange("artifacts");
-          return next;
+            linkedArtifactTabIds.push(t.id);
         }
-        if (closingTab.kind === "browser") {
-          opts.onBrowserUrlChange?.(undefined);
-          opts.onArtifactSelect(undefined);
-          if (opts.currentView === "browser")
-            opts.onViewChange("artifacts");
-        }
-        if (!isActive) return next;
-        activateTab(next[Math.min(index, next.length - 1)], opts);
-        return next;
-      });
+      }
+      const idsToRemove = new Set([id, ...linkedArtifactTabIds]);
+      rememberRecentlyClosedTabs(
+        recentlyClosedTabSignaturesRef.current,
+        prev.filter((t) => idsToRemove.has(t.id)),
+      );
+      const next = prev.filter((t) => !idsToRemove.has(t.id));
+      openTabsRef.current = next;
+      setOpenTabs(next);
+      if (next.length === 0) {
+        clearAllSelections(opts);
+        opts.onAllTabsClosed?.();
+        if (
+          closingTab.kind === "browser" &&
+          opts.currentView === "browser"
+        )
+          opts.onViewChange("artifacts");
+        return;
+      }
+      if (closingTab.kind === "browser") {
+        opts.onBrowserUrlChange?.(undefined);
+        opts.onArtifactSelect(undefined);
+        if (opts.currentView === "browser")
+          opts.onViewChange("artifacts");
+      }
+      if (isActive) activateTab(next[Math.min(index, next.length - 1)], opts);
     },
     [activeTabId],
   );

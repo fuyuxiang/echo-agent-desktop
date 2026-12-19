@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowUpRight, FileText, MoreHorizontal, Pin, Search, SlidersHorizontal } from "lucide-react";
+import { ArrowUpRight, FileText, MessageSquare, MoreHorizontal, Pin, Search, SlidersHorizontal } from "lucide-react";
 import { buildFileIndex, fileIndexNotice } from "@/lib/file-index";
 import { normalizePreviewUrl } from "@/lib/browser-preview";
 import type { WorkspaceView } from "@/lib/use-unified-tabs";
@@ -17,9 +17,11 @@ function address(value: string): string | undefined {
   return normalizePreviewUrl(input) ?? undefined;
 }
 
-export function WorkspaceStart({ cwd, onView, onFile, onWeb }: {
+export function WorkspaceStart({ cwd, onView, onFile, onWeb, savedSideChats, onOpenSideChat }: {
   cwd?: string; onView: (view: WorkspaceView) => void;
   onFile: (path: string) => void; onWeb: (url: string) => void;
+  savedSideChats?: { id: string; label: string }[];
+  onOpenSideChat?: (id: string) => void;
 }) {
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState<{ root: string; paths: string[]; complete: boolean; notice?: string; unreadable?: boolean; error?: string }>();
@@ -130,6 +132,14 @@ export function WorkspaceStart({ cwd, onView, onFile, onWeb }: {
           })}
         </div> : <p className="workspace-launcher__empty">在“更多工具”中固定常用入口，或选择“自定义”调整布局。</p>}
       </section>
+      {Boolean(savedSideChats?.length) && <section className="workspace-launcher__open" aria-label="已保存的侧边聊天">
+        <header className="workspace-launcher__heading"><h2>已保存的侧边聊天</h2></header>
+        <ul className="workspace-launcher__results">{savedSideChats?.map(chat => <li key={chat.id}>
+          <button type="button" onClick={() => onOpenSideChat?.(chat.id)}>
+            <MessageSquare size={16} aria-hidden /><span>{chat.label}</span>
+          </button>
+        </li>)}</ul>
+      </section>}
     </>}
   </section>;
 }
