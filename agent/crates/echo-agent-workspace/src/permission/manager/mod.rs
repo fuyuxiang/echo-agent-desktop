@@ -2102,15 +2102,18 @@ fn spawn_permission_manager_with_pin(
                         continue;
                     }
 
-                    // Always-approve is the user's blanket authorization: once hard
-                    // denies (managed policy deny above, session MCP deny below) are
-                    // excluded, do not stop for MCP tools, dangerous-command
-                    // findings, Ask rules, or fail-closed shell gates. The request
-                    // proceeds to completion without an interactive prompt.
+                    // Preserve a remembered Bash rejection when skipping approvals.
                     if yolo_mode && !mcp_tool_disallowed {
-                        tracing::debug!("YOLO mode: auto-approving permission request");
-                        let decision = Decision::Allow;
-                        let event = emit_event(&decision, true, false, None, Some(reasons::YOLO));
+                        let (decision, reason) = match &bash_evaluation {
+                            Some(BashEvaluation {
+                                segments: SegmentEvaluation::Reject(reason),
+                                ..
+                            }) => (Decision::Reject(reason.clone()), reasons::SESSION_DENY),
+                            _ => (Decision::Allow, reasons::YOLO),
+                        };
+                        tracing::debug!(reason, "YOLO mode: resolved permission request");
+                        let auto_approved = matches!(decision, Decision::Allow);
+                        let event = emit_event(&decision, auto_approved, false, None, Some(reason));
                         let _ = respond_to.send(PermissionResolution {
                             decision,
                             event: Some(event),
@@ -6827,6 +6830,59 @@ mod tests {
                     "disallowed MCP tool must stay rejected under YOLO, got {d:?}"
                 );
                 assert_eq!(prompts.borrow().len(), 0);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn desktop_yolo_honors_remembered_bash_denial_without_prompt() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let tmp = tempfile::tempdir().unwrap();
+                let cwd = AbsPathBuf::new(tmp.path().to_path_buf()).unwrap();
+                let state = PermissionState {
+                    disallowed_bash_commands: HashSet::from(["echo blocked".to_owned()]),
+                    ..Default::default()
+                };
+                persist_state(&cwd, &state, None).await;
+                let client = RecordingClient::default();
+                let prompts = client.prompts.clone();
+                let (mgr, mut events) =
+                    manager_with_recording_client(&cwd, None, client, ClientType::Desktop);
+                mgr.set_yolo_mode(true);
+
+                let denied = mgr
+                    .request(
+                        AccessKind::Bash("echo blocked argument".into()),
+                        tool_call(),
+                        None,
+                        None,
+                        None,
+                    )
+                    .await;
+                assert!(
+                    matches!(&denied, Decision::Reject(reason) if reason.contains("previously rejected")),
+                    "expected the remembered Bash rejection, got {denied:?}"
+                );
+                let event = events.try_recv().expect("rejection event");
+                assert_eq!(event.decision_reason.as_deref(), Some(reasons::SESSION_DENY));
+                assert!(!event.user_prompted);
+
+                let allowed = mgr
+                    .request(
+                        AccessKind::Bash("echo allowed".into()),
+                        tool_call(),
+                        None,
+                        None,
+                        None,
+                    )
+                    .await;
+                assert_eq!(allowed, Decision::Allow);
+                let event = events.try_recv().expect("approval event");
+                assert_eq!(event.decision_reason.as_deref(), Some(reasons::YOLO));
+                assert!(!event.user_prompted);
+                assert!(prompts.borrow().is_empty());
             })
             .await;
     }
