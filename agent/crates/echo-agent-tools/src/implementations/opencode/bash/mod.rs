@@ -221,6 +221,7 @@ impl From<BashInput> for ToolInput {
             command: value.command,
             timeout: value.timeout,
             description: value.description,
+            block_until_ms: None,
             is_background: false,
         })
     }
