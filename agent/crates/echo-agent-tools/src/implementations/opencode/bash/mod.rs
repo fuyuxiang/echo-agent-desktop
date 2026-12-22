@@ -494,6 +494,7 @@ mod tests {
             Self {
                 foreground_result: Ok(TerminalRunResult {
                     combined_output: output.to_string(),
+                    background_task_id: None,
                     exit_code: Some(exit_code),
                     truncated: false,
                     signal: None,
@@ -509,6 +510,7 @@ mod tests {
             Self {
                 foreground_result: Ok(TerminalRunResult {
                     combined_output: output.to_string(),
+                    background_task_id: None,
                     exit_code: None,
                     truncated: false,
                     signal: None,
@@ -772,6 +774,7 @@ mod tests {
         let mock = MockTerminal {
             foreground_result: Ok(TerminalRunResult {
                 combined_output: "partial…".to_string(),
+                background_task_id: None,
                 exit_code: Some(0),
                 truncated: true,
                 signal: None,
@@ -806,6 +809,7 @@ mod tests {
         let mock = MockTerminal {
             foreground_result: Ok(TerminalRunResult {
                 combined_output: String::new(),
+                background_task_id: None,
                 exit_code: None,
                 truncated: false,
                 signal: Some("SIGKILL".to_string()),
@@ -1050,6 +1054,7 @@ mod tests {
                 *self.captured_request.lock().unwrap() = Some(request);
                 Ok(TerminalRunResult {
                     combined_output: "ok".to_string(),
+                    background_task_id: None,
                     exit_code: Some(0),
                     truncated: false,
                     signal: None,

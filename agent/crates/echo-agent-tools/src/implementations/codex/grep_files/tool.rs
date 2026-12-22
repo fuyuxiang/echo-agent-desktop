@@ -13,12 +13,10 @@ use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
 use crate::implementations::echo_agent_build::grep::ripgrep::{
-    BoundedRgError, output_bounded_with_rg, rg_path, unavailable_message,
+    BoundedRgError, output_bounded_with_rg, unavailable_message,
 };
 use crate::types::output::CodexGrepFilesOutput;
 use crate::types::requirements::Expr;
-#[allow(unused_imports)]
-use crate::types::resources::Cwd;
 use crate::types::tool::{ToolKind, ToolNamespace};
 
 // ─── Constants ──────────────────────────────────────────────────────
@@ -276,8 +274,7 @@ impl echo_agent_tool_runtime::Tool for CodexGrepFilesTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::resources::Resources;
-    use std::process::Command as StdCommand;
+    use crate::types::resources::{Cwd, Resources};
     use tempfile::TempDir;
 
     /// Build a runtime `ToolCallContext` with the given resources.
@@ -288,19 +285,7 @@ mod tests {
         ctx.extensions.insert(resources.into_shared());
         ctx
     }
-    fn rg_available() -> bool {
-        // Probe the resolver the tool uses (hermetic under Bazel), not PATH.
-        let Ok(path) = rg_path() else {
-            return false;
-        };
-        StdCommand::new(path)
-            .arg("--version")
-            .output()
-            .map(|output| output.status.success())
-            .unwrap_or(false)
-    }
 
-    /// Build a runtime `ToolCallContext` with the given resources.
     // ── Unit tests (parse_results) ──────────────────────────────
 
     #[test]
@@ -344,9 +329,6 @@ mod tests {
 
     #[tokio::test]
     async fn run_search_returns_results() {
-        if !rg_available() {
-            return;
-        }
         let tmp = TempDir::new().unwrap();
         std::fs::write(tmp.path().join("match.rs"), "needle in haystack").unwrap();
         std::fs::write(tmp.path().join("nomatch.rs"), "just hay").unwrap();
@@ -360,9 +342,6 @@ mod tests {
 
     #[tokio::test]
     async fn run_search_with_glob_filter() {
-        if !rg_available() {
-            return;
-        }
         let tmp = TempDir::new().unwrap();
         std::fs::write(tmp.path().join("alpha.rs"), "needle").unwrap();
         std::fs::write(tmp.path().join("beta.txt"), "needle").unwrap();
@@ -376,9 +355,6 @@ mod tests {
 
     #[tokio::test]
     async fn run_search_respects_limit() {
-        if !rg_available() {
-            return;
-        }
         let tmp = TempDir::new().unwrap();
         for i in 0..5 {
             std::fs::write(tmp.path().join(format!("file_{i}.rs")), "needle").unwrap();
@@ -392,9 +368,6 @@ mod tests {
 
     #[tokio::test]
     async fn run_search_handles_no_matches() {
-        if !rg_available() {
-            return;
-        }
         let tmp = TempDir::new().unwrap();
         std::fs::write(tmp.path().join("file.rs"), "no match here").unwrap();
 
@@ -454,9 +427,6 @@ mod tests {
 
     #[tokio::test]
     async fn tool_reports_no_matches() {
-        if !rg_available() {
-            return;
-        }
         let tmp = TempDir::new().unwrap();
         std::fs::write(tmp.path().join("file.rs"), "nothing interesting").unwrap();
 
@@ -482,9 +452,6 @@ mod tests {
 
     #[tokio::test]
     async fn tool_collects_matches() {
-        if !rg_available() {
-            return;
-        }
         let tmp = TempDir::new().unwrap();
         std::fs::write(tmp.path().join("alpha.rs"), "needle here").unwrap();
         std::fs::write(tmp.path().join("beta.rs"), "needle there").unwrap();
@@ -544,9 +511,6 @@ mod tests {
 
     #[tokio::test]
     async fn tool_clamps_limit_to_max() {
-        if !rg_available() {
-            return;
-        }
         let tmp = TempDir::new().unwrap();
         std::fs::write(tmp.path().join("file.rs"), "needle").unwrap();
 

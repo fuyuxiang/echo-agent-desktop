@@ -29,7 +29,7 @@ use echo_agent_config::shell::AmpersandSemantics;
 use regex::Regex;
 
 use crate::DEFAULT_TOOL_OUTPUT_CHARS;
-use crate::computer::types::{ComputerError, TerminalRunRequest};
+use crate::computer::types::{ComputerError, TerminalRunRequest, default_foreground_block_budget};
 use crate::notification::types::{
     BashExecutionBackgrounded, BashExecutionComplete, BashExecutionFailed, BashExecutionTimeout,
     BashNotificationBase, BashOutputChunk, PerCallNotificationSink, ToolNotification,
@@ -183,13 +183,9 @@ pub struct BashParams {
     /// - `Some(ms)` → auto-bg after `ms` if still running.
     #[serde(default)]
     pub foreground_block_budget_ms: Option<u64>,
-    /// Ceiling for `Shell` model `block_until_ms` (and OLD-variant
-    /// `timeout`) in **milliseconds**.
-    ///
-    /// - `None` or `Some(0)` → no dedicated block_until ceiling (omit still
-    ///   defaults to 30s; bash FG still respects [`Self::max_timeout_secs`]).
-    /// - `Some(ms)` with `ms > 0` → clamp positive block waits to `ms`.
-    ///   Model `block_until_ms: 0` (immediate background) is never clamped.
+    /// Maximum explicit foreground wait, in milliseconds (default 5 minutes).
+    /// Zero disables this cap. The command timeout still bounds the wait.
+    /// Omitted per-call waits retain the session's configured behavior.
     #[serde(default)]
     pub max_block_until_ms: Option<u64>,
     /// Allow a background `&` operator in foreground commands (default `true`).
@@ -561,13 +557,6 @@ fn format_backgrounded_prompt(info: BackgroundedPrompt<'_>) -> String {
 // the background-task tooling. Absolute safety clamp for configured maxes: 10h.
 pub(crate) const DEFAULT_MAX_TIMEOUT_MS: u64 = 300_000; // 5 minutes
 const ABSOLUTE_MAX_TIMEOUT_MS: u64 = 36_000_000;
-/// Default short FG block before auto-bg when auto_background_on_timeout is on.
-/// Matches terminal `FOREGROUND_BLOCK_BUDGET`.
-///
-/// Used for model-facing wait copy and messaging; when the session leaves
-/// `foreground_block_budget_ms` unset, the terminal backend still applies its
-/// env-overridable default (`ECHO_AGENT_FOREGROUND_BLOCK_BUDGET_MS` / 15s).
-pub(crate) const DEFAULT_FOREGROUND_BLOCK_BUDGET_MS: u64 = 15_000;
 
 /// Internal version discriminant for run_terminal_cmd.
 ///
@@ -1065,11 +1054,10 @@ fn self_matching_pkill_pattern(command: &str) -> Option<SelfMatchingPkill> {
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 const BACKGROUND_TIMEOUT: Duration = Duration::from_secs(86400); // 24 hours
 
-/// Max time a *non-backgroundable* foreground command may block the turn. Such
-/// a command has only its requested `timeout` (up to 10h), so a long timeout
-/// would wedge the turn; we clamp and kill at this cap instead. Backgroundable
-/// commands use the terminal's `FOREGROUND_BLOCK_BUDGET` instead. Long work
-/// should use `background: true`. Env override: `ECHO_AGENT_MAX_FOREGROUND_BLOCK_MS`.
+/// Default ceiling for explicit foreground waits. Non-backgroundable commands
+/// enforce a hard timeout (override: `ECHO_AGENT_MAX_FOREGROUND_BLOCK_MS`).
+/// Auto-backgroundable calls cap explicit waits via `max_block_until_ms` and
+/// continue in the background. Neither limit changes the default short wait.
 const MAX_FOREGROUND_BLOCK: Duration = Duration::from_secs(300); // 5 minutes
 
 fn max_foreground_block() -> Duration {
@@ -1423,23 +1411,19 @@ impl BashTool {
         }
     }
 
-    /// Effective auto-bg wait: min(default_timeout, budget) when auto_bg is on
-    /// and budget is finite; otherwise default_timeout.
-    ///
-    /// When the session does not set `foreground_block_budget_ms`, assumes the
-    /// backend's documented default (15s) for this helper — the real process
-    /// still honors `ECHO_AGENT_FOREGROUND_BLOCK_BUDGET_MS` via `None` on the request.
+    /// Compute the default advertised wait with the same rules as a real call.
     pub(crate) fn effective_auto_bg_wait_ms(params: &BashParams) -> Option<u64> {
-        if !Self::auto_background_on_timeout_enabled(params) {
-            return None;
+        let timeout = Duration::from_millis(Self::effective_default_timeout_ms(params));
+        Self::effective_call_auto_bg_wait_ms(params, None, timeout)
+            .map(|wait| wait.as_millis() as u64)
+    }
+
+    fn max_call_block_ms(params: &BashParams) -> Option<u64> {
+        match params.max_block_until_ms {
+            Some(0) => None,
+            Some(ms) => Some(ms),
+            None => Some(MAX_FOREGROUND_BLOCK.as_millis() as u64),
         }
-        let default_ms = Self::effective_default_timeout_ms(params);
-        let budget_ms = match params.foreground_block_budget_ms {
-            Some(0) => return Some(default_ms),
-            Some(ms) => ms,
-            None => DEFAULT_FOREGROUND_BLOCK_BUDGET_MS,
-        };
-        Some(default_ms.min(budget_ms).max(1))
     }
 
     /// Per-call FG auto-bg budget for the terminal request.
@@ -1447,7 +1431,7 @@ impl BashTool {
     /// The model can override the wait with `block_until_ms`:
     /// - `Some(0)` → immediate background (`Duration::ZERO`; never clamped).
     /// - `Some(ms)` → wait `ms`, capped by the resolved `timeout` and by
-    ///   `max_block_until_ms` when configured (`> 0`), floored to 1ms.
+    ///   the per-call wait cap, floored to 1ms.
     /// - `None` → session default ([`Self::effective_foreground_block_budget`]).
     pub(crate) fn effective_call_foreground_block_budget(
         params: &BashParams,
@@ -1460,9 +1444,7 @@ impl BashTool {
         match input_block_until_ms {
             Some(0) => Some(Duration::ZERO),
             Some(ms) => {
-                let max_block = params
-                    .max_block_until_ms
-                    .filter(|m| *m > 0)
+                let max_block = Self::max_call_block_ms(params)
                     .map(Duration::from_millis)
                     .unwrap_or(Duration::MAX);
                 Some(
@@ -1476,10 +1458,8 @@ impl BashTool {
         }
     }
 
-    /// Human/model-visible wait before auto-backgrounding for a specific call.
-    /// Mirrors [`Self::effective_call_foreground_block_budget`], but resolves
-    /// `None`/`Duration::MAX` to a finite duration (the backend default 15s or
-    /// the resolved timeout) for messaging.
+    /// Mirror the terminal's two deadlines, including the environment default
+    /// when the request defers to the backend and timeout-only session mode.
     pub(crate) fn effective_call_auto_bg_wait_ms(
         params: &BashParams,
         input_block_until_ms: Option<u64>,
@@ -1488,20 +1468,16 @@ impl BashTool {
         if !Self::auto_background_on_timeout_enabled(params) {
             return None;
         }
-        match input_block_until_ms {
-            Some(0) => Some(Duration::ZERO),
-            Some(ms) => Some(
-                Self::effective_call_foreground_block_budget(params, Some(ms), resolved_timeout)?
-                    .max(Duration::from_millis(1)),
-            ),
-            None => match params.foreground_block_budget_ms {
-                Some(0) => Some(resolved_timeout),
-                Some(ms) => Some(Duration::from_millis(ms).min(resolved_timeout)),
-                None => Some(
-                    resolved_timeout.min(Duration::from_millis(DEFAULT_FOREGROUND_BLOCK_BUDGET_MS)),
-                ),
-            },
-        }
+        let budget = Self::effective_call_foreground_block_budget(
+            params,
+            input_block_until_ms,
+            resolved_timeout,
+        );
+        Some(
+            budget
+                .unwrap_or_else(default_foreground_block_budget)
+                .min(resolved_timeout),
+        )
     }
 
     /// Background retrieval hint naming the get-output tool and its task-ids
@@ -1536,24 +1512,25 @@ impl BashTool {
         timeout_param_name: &str,
     ) -> serde_json::Value {
         let background_enabled = Self::background_enabled(params);
-        let auto_bg = Self::auto_background_on_timeout_enabled(params);
+        let auto_bg_wait = Self::effective_auto_bg_wait_ms(params);
         let mut schema = input_schema.clone();
         if let Some(obj) = schema.as_object_mut() {
             if let Some(props) = obj.get_mut("properties").and_then(|p| p.as_object_mut()) {
                 if !background_enabled {
                     props.remove("is_background");
                 }
-                if !background_enabled || !auto_bg {
+                if auto_bg_wait.is_none() {
                     props.remove("block_until_ms");
-                } else if let Some(block_prop) =
-                    props.get_mut("block_until_ms").and_then(|t| t.as_object_mut())
-                {
-                    let wait_ms = Self::effective_auto_bg_wait_ms(params)
-                        .unwrap_or(DEFAULT_FOREGROUND_BLOCK_BUDGET_MS);
+                } else if let (Some(wait_ms), Some(block_prop)) = (
+                    auto_bg_wait,
+                    props
+                        .get_mut("block_until_ms")
+                        .and_then(|t| t.as_object_mut()),
+                ) {
                     let mut desc = format!(
                         "Optional foreground wait budget in milliseconds before a still-running foreground command is automatically moved to the background (does not kill it). Default: {wait_ms}. 0: move to background immediately. Positive values are capped by the effective timeout."
                     );
-                    if let Some(max_block) = params.max_block_until_ms.filter(|m| *m > 0) {
+                    if let Some(max_block) = Self::max_call_block_ms(params) {
                         desc.push_str(&format!(" Maximum: {max_block}."));
                         block_prop.insert("maximum".to_string(), serde_json::json!(max_block));
                     }
@@ -1571,9 +1548,7 @@ impl BashTool {
                         format!(
                             "Optional {timeout_param_name} in milliseconds (max {max_ms}). Default: {default_ms}."
                         )
-                    } else if auto_bg {
-                        let wait_ms = Self::effective_auto_bg_wait_ms(params)
-                            .unwrap_or(DEFAULT_FOREGROUND_BLOCK_BUDGET_MS);
+                    } else if let Some(wait_ms) = auto_bg_wait {
                         format!(
                             "Optional {timeout_param_name} in milliseconds (max {max_ms}). Default: {default_ms}; foreground commands still running after the foreground wait budget (default {wait_ms}ms) are automatically moved to the background instead of killed."
                         )
@@ -1610,8 +1585,8 @@ impl BashTool {
         };
         let extras = serde_json::json!({
             "auto_background_on_timeout": auto_bg,
-            "auto_bg_wait_ms": Self::effective_auto_bg_wait_ms(params)
-                .unwrap_or(DEFAULT_FOREGROUND_BLOCK_BUDGET_MS),
+            "auto_bg_wait_ms": Self::effective_auto_bg_wait_ms(params),
+            "max_block_until_ms": Self::max_call_block_ms(params),
             "max_timeout_ms": Self::effective_max_timeout_ms(params),
             "default_timeout_ms": Self::effective_default_timeout_ms(params),
             "max_timeout_configured": Self::max_timeout_configured(params),
@@ -1637,7 +1612,7 @@ impl BashTool {
 Usage notes:
   - You can specify an optional ${{ params.execute.timeout }} in milliseconds (up to ${{ max_timeout_ms | default(300000) }}ms).${%- if auto_background_on_timeout %} Foreground commands still running after the foreground wait budget (default ${{ auto_bg_wait_ms | default(15000) }}ms; override per call with ${{ params.execute.block_until_ms }}, or 0 to background immediately) are automatically moved to the background instead of killed. The returned task includes its task id, partial output, and log file path.${%- else %} If not specified, foreground commands will timeout after ${{ default_timeout_ms | default(120000) }}ms.${%- endif %} Background tasks are not bounded by the default: with ${{ params.execute.timeout }} omitted or 0 they run until they exit or are killed; a positive ${{ params.execute.timeout }} still applies.
 ${%- if auto_background_on_timeout %}
-  - Foreground wait guidance: keep the default for short commands. For broad scans/searches, narrow the path or pattern first; if a scan may exceed the wait budget, either raise ${{ params.execute.block_until_ms }} or run it in the background and continue other work. For builds, tests, or servers expected to take longer than the wait budget, set a larger ${{ params.execute.block_until_ms }} (capped by ${{ params.execute.timeout }}) when you need the result this turn, or set ${{ params.execute.is_background }}: true to start in the background immediately.
+  - Foreground wait guidance: keep the default for short commands. For broad scans/searches, narrow the path or pattern first; if a scan may exceed the wait budget, either raise ${{ params.execute.block_until_ms }} or run it in the background and continue other work. For builds, tests, or servers expected to take longer than the wait budget, set a larger ${{ params.execute.block_until_ms }} (capped by ${{ params.execute.timeout }}${%- if max_block_until_ms %} and ${{ max_block_until_ms }}ms${%- endif %}) when you need the result this turn, or set ${{ params.execute.is_background }}: true to start in the background immediately.
   - Do not poll or sleep-wait for a backgrounded command. Continue other work${%- if system_reminders_enabled %}; you are notified when it completes${%- elif tools.by_kind.background_task_action %}; use ${{ tools.by_kind.background_task_action }} when you need the final output${%- endif %}. The command keeps running and writing to its log file.${%- endif %}
   - Timeout enforcement: when the timeout fires, the wrapper${%- if is_windows %} terminates the child's Job Object, killing every descendant process immediately (no graceful-termination grace period).${%- else %} kills the child process group (SIGTERM, escalated to SIGKILL after a ~1s grace period). Descendants that did not detach via `setsid` / `nohup` will also be killed.${%- endif %} `${{ params.execute.timeout }}: 0` in `${%- if params is defined and params.execute is defined and params.execute.is_background %}${{ params.execute.is_background }}${%- else %}background${%- endif %}: true` mode disables the wrapper timeout entirely${%- if tools.by_kind.kill_task_action %}; the child's lifetime is owned by the model via ${{ tools.by_kind.kill_task_action }}${%- endif %}.
   - If the output exceeds {max_output_bytes} characters, the middle is truncated (you keep the beginning and end) and the result includes the path to a log file with the full output, which you can read or search.
@@ -2247,8 +2222,7 @@ impl echo_agent_tool_runtime::Tool for BashTool {
                 config_timeout,
                 &params,
             );
-            // Backgroundable commands get the terminal's short budget (the
-            // requested `timeout` stays as the kill backstop, nothing to clamp).
+            // In auto-bg mode either deadline hands off a still-running command.
             // Non-backgroundable ones have no background path, so a large
             // `timeout` would wedge the turn — clamp it to `MAX_FOREGROUND_BLOCK`.
             let timeout = if Self::auto_background_on_timeout_enabled(&params) {
@@ -2261,11 +2235,8 @@ impl echo_agent_tool_runtime::Tool for BashTool {
                 input.block_until_ms,
                 timeout,
             );
-            let auto_bg_wait = Self::effective_call_auto_bg_wait_ms(
-                &params,
-                input.block_until_ms,
-                timeout,
-            );
+            let auto_bg_wait =
+                Self::effective_call_auto_bg_wait_ms(&params, input.block_until_ms, timeout);
 
             let request = TerminalRunRequest {
                 command: command.clone(),
@@ -2310,6 +2281,9 @@ impl echo_agent_tool_runtime::Tool for BashTool {
             // ─── Backgrounded (user Ctrl+G or auto-timeout): return BackgroundTaskStarted ───
             let auto_backgrounded = result.signal.as_deref() == Some("auto_backgrounded");
             if auto_backgrounded || result.signal.as_deref() == Some("backgrounded") {
+                let task_id = result
+                    .background_task_id
+                    .unwrap_or_else(|| tool_call_id.as_str().to_owned());
                 let base = BashNotificationBase {
                     tool_call_id: tool_call_id.as_str().to_owned(),
                     command: input.command.clone(),
@@ -2322,42 +2296,38 @@ impl echo_agent_tool_runtime::Tool for BashTool {
                 notification_handle.send_backgrounded(BashExecutionBackgrounded {
                     base,
                     output_file: output_file.clone(),
-                    task_id: tool_call_id.as_str().to_owned(),
+                    task_id: task_id.clone(),
                     monitor_description: None,
                     description: Some(input.description.clone()).filter(|d| !d.trim().is_empty()),
                 });
 
-                let retrieval_hint =
-                    Self::background_retrieval_hint(&resources, tool_call_id.as_str()).await?;
+                let retrieval_hint = Self::background_retrieval_hint(&resources, &task_id).await?;
 
                 let summary = if auto_backgrounded {
                     let wait = auto_bg_wait.unwrap_or(Duration::ZERO);
                     if wait.is_zero() {
                         format!(
-                            "Command \"{}\" was moved to background immediately and is still running. Task ID: {}.",
+                            "Command \"{}\" was moved to background immediately and is still running. Task ID: {task_id}.",
                             input.command,
-                            tool_call_id.as_str(),
                         )
                     } else {
                         format!(
-                            "Command \"{}\" is still running after {} foreground wait and was moved to background (not killed). Task ID: {}.",
+                            "Command \"{}\" is still running after {} foreground wait and was moved to background (not killed). Task ID: {task_id}.",
                             input.command,
                             format_wait_ms(wait.as_millis()),
-                            tool_call_id.as_str(),
                         )
                     }
                 } else {
                     format!(
-                        "User moved command \"{}\" to background. Process is still running. Task ID: {}.",
+                        "User moved command \"{}\" to background. Process is still running. Task ID: {task_id}.",
                         input.command,
-                        tool_call_id.as_str(),
                     )
                 };
                 let output_file_str = output_file.to_string_lossy().to_string();
                 let pre_formatted = format_backgrounded_prompt(BackgroundedPrompt {
                     auto_backgrounded,
                     wait: auto_bg_wait,
-                    task_id: tool_call_id.as_str(),
+                    task_id: &task_id,
                     command: input.command.as_str(),
                     output: result.combined_output.as_str(),
                     total_bytes: result.total_bytes,
@@ -2367,7 +2337,7 @@ impl echo_agent_tool_runtime::Tool for BashTool {
                 });
 
                 return Ok(BashToolOutput::Background(BackgroundTaskStarted {
-                    task_id: tool_call_id.as_str().to_owned(),
+                    task_id,
                     task_type: "bash".to_string(),
                     output_file: output_file_str,
                     status: "running".to_string(),
@@ -2621,6 +2591,7 @@ mod tests {
             Self {
                 foreground_result: Ok(TerminalRunResult {
                     combined_output: output.to_string(),
+                    background_task_id: None,
                     exit_code: Some(exit_code),
                     truncated: false,
                     signal: None,
@@ -2641,6 +2612,7 @@ mod tests {
             Self {
                 foreground_result: Ok(TerminalRunResult {
                     combined_output: output.to_string(),
+                    background_task_id: None,
                     exit_code: None,
                     truncated: false,
                     signal: None,
@@ -2672,6 +2644,7 @@ mod tests {
             Self {
                 foreground_result: Ok(TerminalRunResult {
                     combined_output: String::new(),
+                    background_task_id: None,
                     exit_code: Some(0),
                     truncated: false,
                     signal: None,
@@ -2692,6 +2665,7 @@ mod tests {
             Self {
                 foreground_result: Ok(TerminalRunResult {
                     combined_output: output.to_string(),
+                    background_task_id: None,
                     exit_code: None,
                     truncated: false,
                     signal: Some("auto_backgrounded".to_string()),
@@ -3480,6 +3454,7 @@ mod tests {
         let resources = make_resources_with_params(
             MockTerminal::auto_backgrounded("line 1\nline 2\n", 4096, 4321),
             BashParams {
+                foreground_block_budget_ms: Some(15_000),
                 enabled_background: true,
                 auto_background_on_timeout: true,
                 ..BashParams::default()
@@ -3505,7 +3480,10 @@ mod tests {
             "output file must point at the task log: {}",
             bg.output_file
         );
-        assert!(bg.summary.contains("still running after 15s foreground wait"));
+        assert!(
+            bg.summary
+                .contains("still running after 15s foreground wait")
+        );
         assert!(bg.summary.contains("Task ID: call-auto-1"));
 
         let converted: crate::types::output::ToolOutput = bg.clone().into();
@@ -3526,6 +3504,48 @@ mod tests {
         assert!(prompt.contains("get_task_output with task_ids=[\"call-auto-1\"]"));
         assert!(prompt.contains("Do not poll or sleep-wait"));
         assert!(prompt.contains("you will be notified when it completes"));
+    }
+
+    #[tokio::test]
+    async fn backgrounded_command_uses_remote_task_id_and_preserves_call_id() {
+        for mut mock in [
+            MockTerminal::auto_backgrounded("partial", 7, 42),
+            MockTerminal::user_backgrounded("partial", 7),
+        ] {
+            mock.foreground_result.as_mut().unwrap().background_task_id = Some("term-9".into());
+            let mut resources = make_resources_with_params(
+                mock,
+                BashParams {
+                    auto_background_on_timeout: true,
+                    ..BashParams::default()
+                },
+            );
+            let (handle, mut notifications) = ToolNotificationHandle::channel();
+            resources.insert(NotificationHandle(handle));
+            let result = echo_agent_tool_runtime::Tool::run(
+                &BashTool,
+                test_ctx_with_call_id(resources.into_shared(), "call-1"),
+                make_input("npm run build"),
+            )
+            .await
+            .unwrap();
+
+            let BashToolOutput::Background(bg) = result else {
+                panic!("expected background output");
+            };
+            assert_eq!(bg.task_id, "term-9");
+            assert!(bg.summary.contains("Task ID: term-9"));
+            assert!(bg.retrieval_hint.contains(r#"task_ids=["term-9"]"#));
+            assert!(bg.pre_formatted.unwrap().contains("Task ID: term-9"));
+            assert!(bg.output_file.ends_with("call-1.log"));
+            let ToolNotification::BashExecutionBackgrounded(event) =
+                notifications.try_recv().unwrap()
+            else {
+                panic!("expected background notification");
+            };
+            assert_eq!(event.base.tool_call_id, "call-1");
+            assert_eq!(event.task_id, "term-9");
+        }
     }
 
     #[tokio::test]
@@ -4625,11 +4645,102 @@ mod tests {
             };
             // Must not pin 15s on the request — backend applies env/default.
             assert!(BashTool::effective_foreground_block_budget(&params).is_none());
-            // Helper still assumes documented 15s default for wait math.
+            let wait = default_foreground_block_budget().min(DEFAULT_TIMEOUT);
             assert_eq!(
                 BashTool::effective_auto_bg_wait_ms(&params),
-                Some(DEFAULT_FOREGROUND_BLOCK_BUDGET_MS),
+                Some(wait.as_millis() as u64)
             );
+        }
+
+        #[tokio::test]
+        async fn environment_budget_matches_description_and_background_summary() {
+            // Use a separate process so the override cannot affect other terminal tests.
+            const KEY: &str = "ECHO_AGENT_FOREGROUND_BLOCK_BUDGET_MS";
+            if std::env::var(KEY).as_deref() != Ok("2000") {
+                let child = tokio::process::Command::new(std::env::current_exe().unwrap())
+                    .arg("environment_budget_matches_description_and_background_summary")
+                    .env(KEY, "2000")
+                    .kill_on_drop(true)
+                    .output()
+                    .await
+                    .unwrap();
+                assert!(child.status.success(), "{child:?}");
+                return;
+            }
+
+            let params = BashParams {
+                auto_background_on_timeout: true,
+                ..BashParams::default()
+            };
+            assert!(timeout_desc(&params).contains("default 2000ms"));
+            assert!(tool_desc(&params).contains("default 2000ms"));
+            let resources = make_resources_with_params(
+                MockTerminal::auto_backgrounded("partial", 7, 42),
+                params,
+            );
+            let result = echo_agent_tool_runtime::Tool::run(
+                &BashTool,
+                test_ctx(resources.into_shared()),
+                make_input("sleep 5"),
+            )
+            .await
+            .unwrap();
+            let BashToolOutput::Background(bg) = result else {
+                panic!("expected background output");
+            };
+            assert!(bg.summary.contains("after 2s foreground wait"));
+            assert!(
+                bg.pre_formatted
+                    .unwrap()
+                    .contains("after 2s foreground wait")
+            );
+        }
+
+        #[test]
+        fn explicit_wait_cap_is_independent_of_long_command_timeouts() {
+            let params = BashParams {
+                auto_background_on_timeout: true,
+                foreground_block_budget_ms: Some(600_000),
+                max_timeout_secs: Some(36_000.0),
+                ..BashParams::default()
+            };
+            let timeout = Duration::from_secs(36_000);
+            for (cap, expected_ms) in [
+                (None, 300_000),
+                (Some(45_000), 45_000),
+                (Some(0), 36_000_000),
+            ] {
+                let params = BashParams {
+                    max_block_until_ms: cap,
+                    ..params.clone()
+                };
+                let wait = Some(Duration::from_millis(expected_ms));
+                assert_eq!(
+                    BashTool::effective_call_foreground_block_budget(
+                        &params,
+                        Some(36_000_000),
+                        timeout
+                    ),
+                    wait
+                );
+                assert_eq!(
+                    BashTool::effective_call_auto_bg_wait_ms(&params, Some(36_000_000), timeout),
+                    wait
+                );
+                let schema = BashTool::exported_input_schema(&base_schema(), &params, "timeout");
+                assert_eq!(
+                    schema["properties"]["block_until_ms"]["maximum"].as_u64(),
+                    if cap == Some(0) {
+                        None
+                    } else {
+                        Some(expected_ms)
+                    }
+                );
+                assert_eq!(
+                    BashTool::effective_call_auto_bg_wait_ms(&params, None, timeout),
+                    Some(Duration::from_secs(600)),
+                );
+            }
         }
 
         #[test]
@@ -4712,8 +4823,7 @@ mod tests {
                 auto_desc.contains("2000"),
                 "auto-bg copy must advertise effective wait budget: {auto_desc}"
             );
-            let auto_schema =
-                BashTool::exported_input_schema(&base_schema(), &auto, "timeout");
+            let auto_schema = BashTool::exported_input_schema(&base_schema(), &auto, "timeout");
             let block_desc = auto_schema["properties"]["block_until_ms"]["description"]
                 .as_str()
                 .expect("block_until_ms description");
@@ -4873,7 +4983,12 @@ mod tests {
             };
             let auto_desc = tool_desc(&auto);
             assert!(
-                auto_desc.contains("15000ms"),
+                auto_desc.contains(&format!(
+                    "{}ms",
+                    default_foreground_block_budget()
+                        .min(Duration::from_secs(45))
+                        .as_millis()
+                )),
                 "tool desc must advertise default foreground wait: {auto_desc}"
             );
             assert!(
@@ -4927,19 +5042,11 @@ mod tests {
             };
             let timeout = Duration::from_secs(10);
             assert_eq!(
-                BashTool::effective_call_foreground_block_budget(
-                    &params,
-                    Some(8_000),
-                    timeout
-                ),
+                BashTool::effective_call_foreground_block_budget(&params, Some(8_000), timeout),
                 Some(Duration::from_millis(4_000)),
             );
             assert_eq!(
-                BashTool::effective_call_foreground_block_budget(
-                    &params,
-                    Some(3_000),
-                    timeout
-                ),
+                BashTool::effective_call_foreground_block_budget(&params, Some(3_000), timeout),
                 Some(Duration::from_millis(3_000)),
             );
             let short_timeout = Duration::from_millis(1_500);
@@ -4983,7 +5090,7 @@ mod tests {
             );
             assert_eq!(
                 BashTool::effective_call_auto_bg_wait_ms(&unset, None, timeout),
-                Some(Duration::from_millis(15_000)),
+                Some(default_foreground_block_budget().min(timeout)),
             );
         }
 

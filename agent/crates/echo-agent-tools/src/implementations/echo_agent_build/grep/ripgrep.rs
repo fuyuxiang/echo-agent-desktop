@@ -30,7 +30,7 @@ fn embedded_rg_is_current(path: &Path) -> bool {
 }
 
 #[cfg(bundle_rg)]
-fn resolve_bundled_rg() -> io::Result<PathBuf> {
+fn resolve_bundled_rg() -> io::Result<(PathBuf, bool)> {
     use fs2::FileExt as _;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
@@ -52,7 +52,8 @@ fn resolve_bundled_rg() -> io::Result<PathBuf> {
         .open(lock_path)?;
     lock.lock_exclusive()?;
 
-    if !embedded_rg_is_current(&p) {
+    let extracted = !embedded_rg_is_current(&p);
+    if extracted {
         let tmp = p.with_extension(format!("tmp-{}", std::process::id()));
         let mut output = OpenOptions::new()
             .create(true)
@@ -73,7 +74,7 @@ fn resolve_bundled_rg() -> io::Result<PathBuf> {
         }
         fs::rename(&tmp, &p)?;
     }
-    Ok(p)
+    Ok((p, extracted))
 }
 
 /// Where a ripgrep candidate came from.
@@ -152,9 +153,7 @@ fn describe_failure(failure: &RgAttemptFailure) -> String {
             path.display(),
             failure.reason
         ),
-        (None, RgOrigin::System) => {
-            "系统 PATH 中未找到可用的 ripgrep（rg/rg.exe）".to_string()
-        }
+        (None, RgOrigin::System) => "系统 PATH 中未找到可用的 ripgrep（rg/rg.exe）".to_string(),
         (None, RgOrigin::Override) => "RG_BIN_PATH 未设置或不指向可执行文件".to_string(),
     }
 }
@@ -258,29 +257,16 @@ enum RgStage {
 /// extraction checks and PATH scanning) only run when earlier candidates fail.
 struct RgCandidates {
     cached: Option<RgCandidate>,
+    #[cfg(bundle_rg)]
+    cached_bundle_missing: bool,
     tried: Vec<PathBuf>,
     failures: Vec<RgAttemptFailure>,
     stage: RgStage,
     system: Option<std::vec::IntoIter<PathBuf>>,
     system_has_candidates: bool,
-    #[cfg(test)]
-    test_candidates: Option<std::vec::IntoIter<RgCandidate>>,
 }
 
 impl RgCandidates {
-    #[cfg(test)]
-    fn for_test(candidates: Vec<RgCandidate>) -> Self {
-        Self {
-            cached: None,
-            tried: Vec::new(),
-            failures: Vec::new(),
-            stage: RgStage::Done,
-            system: None,
-            system_has_candidates: true,
-            test_candidates: Some(candidates.into_iter()),
-        }
-    }
-
     fn new() -> Self {
         let cached = cached_rg();
         Self {
@@ -290,12 +276,12 @@ impl RgCandidates {
                 RgStage::Override
             },
             cached,
+            #[cfg(bundle_rg)]
+            cached_bundle_missing: false,
             tried: Vec::new(),
             failures: Vec::new(),
             system: None,
             system_has_candidates: false,
-            #[cfg(test)]
-            test_candidates: None,
         }
     }
 
@@ -309,14 +295,6 @@ impl RgCandidates {
     }
 
     fn next(&mut self) -> Option<RgCandidate> {
-        #[cfg(test)]
-        if let Some(candidate) = self
-            .test_candidates
-            .as_mut()
-            .and_then(|iter| iter.next())
-        {
-            return Some(candidate);
-        }
         loop {
             match self.stage {
                 RgStage::Cached => {
@@ -348,13 +326,14 @@ impl RgCandidates {
                     self.stage = RgStage::System;
                     #[cfg(bundle_rg)]
                     match resolve_bundled_rg() {
-                        Ok(path) => {
-                            let candidate = RgCandidate {
-                                path,
-                                origin: RgOrigin::Bundled,
-                            };
-                            if self.mark_tried(&candidate.path) {
-                                return Some(candidate);
+                        Ok((path, extracted)) => {
+                            // The same path can now hold a fresh copy. A concurrent
+                            // search may have restored it before we acquired the lock.
+                            if self.mark_tried(&path) || extracted || self.cached_bundle_missing {
+                                return Some(RgCandidate {
+                                    path,
+                                    origin: RgOrigin::Bundled,
+                                });
                             }
                         }
                         Err(error) => self.failures.push(RgAttemptFailure {
@@ -400,6 +379,10 @@ impl RgCandidates {
 
     fn record_spawn_failure(&mut self, candidate: &RgCandidate, error: &io::Error) {
         clear_cached_rg(&candidate.path);
+        #[cfg(bundle_rg)]
+        if candidate.origin == RgOrigin::Bundled && error.kind() == io::ErrorKind::NotFound {
+            self.cached_bundle_missing = true;
+        }
         self.failures.push(RgAttemptFailure {
             origin: candidate.origin,
             path: Some(candidate.path.clone()),
@@ -442,6 +425,7 @@ where
 {
     while let Some(candidate) = candidates.next() {
         let mut command = build(&candidate.path);
+        #[allow(clippy::disallowed_methods)] // Caller drains and reaps the search helper.
         match command.spawn() {
             Ok(child) => return Ok((child, candidate)),
             Err(error) => {
@@ -512,10 +496,10 @@ impl BoundedRgError {
                 unavailable_message(&source),
             )
             .with_source(source),
-            Self::Launch(error) => echo_agent_tool_runtime::ToolError::service_unavailable(
-                error.user_message(),
-            )
-            .with_source(error),
+            Self::Launch(error) => {
+                echo_agent_tool_runtime::ToolError::service_unavailable(error.user_message())
+                    .with_source(error)
+            }
             Self::Timeout(seconds) => echo_agent_tool_runtime::ToolError::timeout(
                 tool_id,
                 format!(
@@ -554,6 +538,7 @@ pub async fn output_bounded(
     max_stdout: usize,
     max_stderr: usize,
 ) -> Result<BoundedRgOutput, BoundedRgError> {
+    #[allow(clippy::disallowed_methods)] // Drained and reaped by output_bounded_child below.
     let child = command.spawn().map_err(BoundedRgError::Spawn)?;
     output_bounded_child(child, timeout, max_stdout, max_stderr).await
 }
@@ -569,8 +554,7 @@ pub async fn output_bounded_with_rg<F>(
 where
     F: FnMut(&Path) -> Command,
 {
-    let (child, _candidate) =
-        spawn_rg_with_fallback(build).map_err(BoundedRgError::Launch)?;
+    let (child, _candidate) = spawn_rg_with_fallback(build).map_err(BoundedRgError::Launch)?;
     output_bounded_child(child, timeout, max_stdout, max_stderr).await
 }
 
@@ -695,8 +679,7 @@ mod tests {
         let expected = bin_dir.join(SYSTEM_RG_NAME);
         std::fs::write(&expected, b"").unwrap();
 
-        let path =
-            std::env::join_paths([PathBuf::from("."), bin_dir.clone()]).expect("join PATH");
+        let path = std::env::join_paths([PathBuf::from("."), bin_dir.clone()]).expect("join PATH");
         let found = system_rg_candidates_from_path(Some(path.as_os_str()));
 
         assert_eq!(found, vec![expected]);
@@ -729,36 +712,102 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spawn_falls_back_after_spawn_failure() {
+    async fn spawn_falls_back_after_spawn_failure_and_skips_duplicates() {
         let temp = tempfile::TempDir::new().expect("temp dir");
         let missing = temp.path().join("missing-rg");
         let current = std::env::current_exe().expect("current test exe");
-        let candidates = RgCandidates::for_test(vec![
-            RgCandidate {
-                path: missing.clone(),
-                origin: RgOrigin::Override,
-            },
-            RgCandidate {
-                path: current.clone(),
-                origin: RgOrigin::System,
-            },
-        ]);
-
+        let candidates = RgCandidates {
+            stage: RgStage::System,
+            system: Some(vec![missing.clone(), missing.clone(), current.clone()].into_iter()),
+            ..RgCandidates::new()
+        };
+        let mut attempts = Vec::new();
         let (mut child, candidate) = spawn_with_candidates(candidates, |path| {
-            let mut command = if path == missing {
-                Command::new(path)
-            } else {
-                let mut command = Command::new(&current);
-                command.arg("--list");
-                command
-            };
-            command.stdout(Stdio::null()).stderr(Stdio::null());
+            attempts.push(path.to_owned());
+            let mut command = Command::new(path);
+            command
+                .arg("--list")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
             command
         })
         .expect("second candidate should start");
 
+        assert!(child.wait().await.unwrap().success());
         assert_eq!(candidate.origin, RgOrigin::System);
         assert_eq!(candidate.path, current);
-        let _ = child.wait().await;
+        assert_eq!(attempts, [missing, current]);
+    }
+
+    #[cfg(bundle_rg)]
+    #[tokio::test]
+    async fn missing_cached_bundle_is_restored_on_the_same_search() {
+        // The home directory and executable cache are process-wide. Use a
+        // private child process so no other search or test can observe them.
+        const FIXTURE: &str = "ECHO_RG_RECOVERY_FIXTURE";
+        let Some(home) = std::env::var_os(FIXTURE) else {
+            let temp = tempfile::tempdir().unwrap();
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "implementations::echo_agent_build::grep::ripgrep::tests::missing_cached_bundle_is_restored_on_the_same_search",
+                    "--nocapture",
+                ])
+                .env(FIXTURE, temp.path())
+                .env("ECHO_AGENT_HOME", temp.path())
+                .env("RG_BIN_PATH", temp.path().join("missing-rg"))
+                .env("PATH", temp.path())
+                .env_remove("RIPGREP_CONFIG_PATH")
+                .kill_on_drop(true)
+                .output()
+                .await
+                .unwrap();
+            assert!(
+                output.status.success() && temp.path().join("recovered").is_file(),
+                "isolated rg recovery test failed: {} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        };
+        let home = PathBuf::from(home);
+        let needle = home.join("input.txt");
+        fs::write(&needle, "needle").unwrap();
+        let search = |path: &Path| {
+            let mut cmd = Command::new(path);
+            cmd.arg("--quiet")
+                .arg("needle")
+                .arg(&needle)
+                .kill_on_drop(true);
+            cmd
+        };
+        let (mut child, first) = spawn_rg_with_fallback(search).unwrap();
+        assert!(child.wait().await.unwrap().success());
+        assert_eq!(first.origin, RgOrigin::Bundled);
+        assert!(first.path.starts_with(home.join("vendor")));
+        assert_eq!(cached_rg().unwrap().path, first.path);
+        fs::remove_file(&first.path).unwrap();
+
+        // Pause a concurrent request after its failed cached spawn. By the
+        // time this request checks the bundle the other one will have repaired it.
+        let mut concurrent = RgCandidates::new();
+        let stale = concurrent.next().unwrap();
+        assert_eq!(stale.path, first.path);
+        #[allow(clippy::disallowed_methods)] // The executable is missing.
+        let error = search(&stale.path).spawn().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+
+        let (mut child, restored) = spawn_rg_with_fallback(search).unwrap();
+        assert!(child.wait().await.unwrap().success());
+        assert_eq!(restored.origin, RgOrigin::Bundled);
+        assert_eq!(restored.path, first.path);
+        assert_eq!(cached_rg().unwrap().path, restored.path);
+
+        concurrent.record_spawn_failure(&stale, &error);
+        let (mut child, reused) = spawn_with_candidates(concurrent, search).unwrap();
+        assert!(child.wait().await.unwrap().success());
+        assert_eq!(reused.origin, RgOrigin::Bundled);
+        assert_eq!(reused.path, first.path);
+        fs::write(home.join("recovered"), "").unwrap();
     }
 }

@@ -359,11 +359,11 @@ mod tests {
             pattern: "needle".to_string(),
             ..Default::default()
         };
-        let rg_path = crate::util::ripgrep::rg_path().expect("resolve rg path");
-        let mut cmd = build_ripgrep_command(&rg_path, tmp.path(), &params);
-        // rg is hermetic under Bazel and on PATH locally; spawn failure is a real bug.
-        #[allow(clippy::disallowed_methods)] // test child, killed on drop below
-        let mut child = cmd.spawn().expect("spawn rg");
+        let (mut child, _) =
+            echo_agent_tools::implementations::echo_agent_build::grep::ripgrep::spawn_rg_with_fallback(
+                |path| build_ripgrep_command(path, tmp.path(), &params),
+            )
+            .expect("spawn rg");
         let pid = child.id().expect("child pid");
 
         // Hold the read end open (no EPIPE death) and drop the child mid-run.
