@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
 use crate::implementations::echo_agent_build::grep::ripgrep::{
-    BoundedRgError, output_bounded, rg_path, unavailable_message,
+    BoundedRgError, output_bounded_with_rg, rg_path, unavailable_message,
 };
 use crate::types::output::CodexGrepFilesOutput;
 use crate::types::requirements::Expr;
@@ -82,37 +82,38 @@ async fn run_rg_search(
     limit: usize,
     cwd: &Path,
 ) -> Result<Vec<String>, String> {
-    let rg_exec = rg_path().map_err(|error| unavailable_message(&error))?;
-    let mut command = Command::new(rg_exec);
-    command
-        .current_dir(cwd)
-        .arg("--files-with-matches")
-        .arg("--sortr=modified")
-        .arg("--regexp")
-        .arg(pattern)
-        .arg("--no-messages");
+    let output = output_bounded_with_rg(
+        |rg_exec| {
+            let mut command = Command::new(rg_exec);
+            command
+                .current_dir(cwd)
+                .arg("--files-with-matches")
+                .arg("--sortr=modified")
+                .arg("--regexp")
+                .arg(pattern)
+                .arg("--no-messages");
 
-    if let Some(glob) = include {
-        command.arg("--glob").arg(glob);
-    }
+            if let Some(glob) = include {
+                command.arg("--glob").arg(glob);
+            }
 
-    command.arg("--").arg(search_path);
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    crate::util::detach_search_command(&mut command);
-
-    let output = output_bounded(
-        &mut command,
+            command.arg("--").arg(search_path);
+            command.stdout(Stdio::piped()).stderr(Stdio::piped());
+            crate::util::detach_search_command(&mut command);
+            command
+        },
         COMMAND_TIMEOUT,
         MAX_STDOUT_BYTES,
         MAX_STDERR_BYTES,
     )
     .await
     .map_err(|error| match error {
+        BoundedRgError::Launch(error) => error.user_message(),
         BoundedRgError::Spawn(source) => unavailable_message(&source),
         BoundedRgError::Timeout(seconds) => format!(
             "搜索超过 {seconds} 秒未完成，已安全终止。请缩小搜索路径或使用更具体的匹配条件。"
         ),
-        BoundedRgError::Io(source) => format!("读取内置搜索组件输出失败：{source}"),
+        BoundedRgError::Io(source) => format!("读取搜索组件输出失败：{source}"),
     })?;
 
     match output.exit_code {
@@ -289,7 +290,10 @@ mod tests {
     }
     fn rg_available() -> bool {
         // Probe the resolver the tool uses (hermetic under Bazel), not PATH.
-        StdCommand::new(rg_path().expect("ripgrep path should resolve"))
+        let Ok(path) = rg_path() else {
+            return false;
+        };
+        StdCommand::new(path)
             .arg("--version")
             .output()
             .map(|output| output.status.success())

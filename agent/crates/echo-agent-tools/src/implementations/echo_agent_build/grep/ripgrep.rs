@@ -3,13 +3,11 @@ use std::fs::{self, OpenOptions};
 use std::io;
 #[cfg(bundle_rg)]
 use std::io::Write as _;
-#[cfg(bundle_rg)]
-use std::path::Path;
-use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use tokio::io::{AsyncRead, AsyncReadExt as _};
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 
 #[cfg(bundle_rg)]
 const RG_BYTES: &[u8] = include_bytes!(concat!(
@@ -78,61 +76,407 @@ fn resolve_bundled_rg() -> io::Result<PathBuf> {
     Ok(p)
 }
 
-/// Get the path to the ripgrep executable.
-///
-/// In release builds with bundling enabled, this extracts the bundled ripgrep
-/// binary to ~/.echo-agent/vendor/ and returns that path.
-/// Otherwise, assumes `rg` is in PATH.
-pub fn rg_path() -> io::Result<PathBuf> {
-    static RG_EXEC: OnceLock<Result<PathBuf, String>> = OnceLock::new();
-    RG_EXEC
-        .get_or_init(|| {
-            // Runtime escape hatch for managed/offline environments. Resolve
-            // it before the bundled branch so the recovery instruction also
-            // works in packaged release clients.
-            if let Ok(path) = std::env::var("RG_BIN_PATH")
-                && !path.trim().is_empty()
-            {
-                return Ok(PathBuf::from(path));
-            }
-            #[cfg(bundle_rg)]
-            {
-                resolve_bundled_rg().map_err(|error| {
-                    format!("failed to prepare the built-in ripgrep component: {error}")
-                })
-            }
-            #[cfg(not(bundle_rg))]
-            {
-                // Some hermetic test runners set RUNFILES_DIR and ship rg as a
-                // data dependency rather than on PATH. Scan for a directory
-                // entry containing "ripgrep_hermetic" and prefer arch-scoped
-                // paths when present.
-                if let Ok(rf) = std::env::var("RUNFILES_DIR") {
-                    let base = PathBuf::from(rf);
-                    if let Ok(entries) = std::fs::read_dir(&base) {
-                        for entry in entries.flatten() {
-                            let name = entry.file_name();
-                            if name.to_string_lossy().contains("ripgrep_hermetic") {
-                                for sub in ["amd64/rg", "arm64/rg", "rg"] {
-                                    let candidate = entry.path().join(sub);
-                                    if candidate.exists() {
-                                        return Ok(candidate);
-                                    }
-                                }
-                            }
+/// Where a ripgrep candidate came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RgOrigin {
+    Override,
+    Bundled,
+    System,
+}
+
+/// One executable candidate in the ripgrep launch chain.
+#[derive(Debug, Clone)]
+pub struct RgCandidate {
+    pub path: PathBuf,
+    pub origin: RgOrigin,
+}
+
+#[derive(Debug, Clone)]
+struct RgAttemptFailure {
+    origin: RgOrigin,
+    path: Option<PathBuf>,
+    reason: String,
+}
+
+/// All ripgrep candidates failed to resolve or spawn. `user_message()`
+/// includes the attempted stages and actionable recovery guidance.
+#[derive(Debug, Clone)]
+pub struct RgLaunchError {
+    failures: Vec<RgAttemptFailure>,
+}
+
+impl RgLaunchError {
+    fn from_failures(failures: Vec<RgAttemptFailure>) -> Self {
+        Self { failures }
+    }
+
+    fn describe(&self) -> String {
+        self.failures
+            .iter()
+            .map(describe_failure)
+            .collect::<Vec<_>>()
+            .join("；")
+    }
+
+    pub fn user_message(&self) -> String {
+        format!(
+            "搜索组件（ripgrep）不可用：{}。请重启 EchoAgent；如果问题持续，请修复或重新安装客户端；也可以安装系统 ripgrep，或在启动客户端前将 RG_BIN_PATH 指向可用的 rg 可执行文件。",
+            self.describe()
+        )
+    }
+}
+
+impl std::fmt::Display for RgLaunchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.describe())
+    }
+}
+
+impl std::error::Error for RgLaunchError {}
+
+fn describe_failure(failure: &RgAttemptFailure) -> String {
+    match (&failure.path, failure.origin) {
+        (Some(path), RgOrigin::Override) => format!(
+            "RG_BIN_PATH 指向的 {} 无法启动：{}",
+            path.display(),
+            failure.reason
+        ),
+        (Some(path), RgOrigin::Bundled) => format!(
+            "内置 ripgrep（{}）无法启动：{}",
+            path.display(),
+            failure.reason
+        ),
+        (None, RgOrigin::Bundled) => format!("内置 ripgrep 释放失败：{}", failure.reason),
+        (Some(path), RgOrigin::System) => format!(
+            "系统 ripgrep（{}）无法启动：{}",
+            path.display(),
+            failure.reason
+        ),
+        (None, RgOrigin::System) => {
+            "系统 PATH 中未找到可用的 ripgrep（rg/rg.exe）".to_string()
+        }
+        (None, RgOrigin::Override) => "RG_BIN_PATH 未设置或不指向可执行文件".to_string(),
+    }
+}
+
+const SYSTEM_RG_NAME: &str = if cfg!(windows) { "rg.exe" } else { "rg" };
+
+fn working_rg_cache() -> &'static Mutex<Option<RgCandidate>> {
+    static CACHE: OnceLock<Mutex<Option<RgCandidate>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn cached_rg() -> Option<RgCandidate> {
+    working_rg_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+}
+
+fn cache_rg(candidate: &RgCandidate) {
+    *working_rg_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = Some(candidate.clone());
+}
+
+fn clear_cached_rg(path: &Path) {
+    let mut guard = working_rg_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if guard
+        .as_ref()
+        .is_some_and(|candidate| candidate.path == path)
+    {
+        *guard = None;
+    }
+}
+
+/// Resolve system `rg` only from absolute PATH entries. Relative entries
+/// (including empty entries and `.`) are skipped so a workspace file named
+/// `rg`/`rg.exe` can never be executed by fallback.
+fn system_rg_candidates_from_path(path_var: Option<&std::ffi::OsStr>) -> Vec<PathBuf> {
+    let Some(path_var) = path_var else {
+        return Vec::new();
+    };
+    let mut candidates = Vec::new();
+    for dir in std::env::split_paths(path_var) {
+        if !dir.is_absolute() {
+            continue;
+        }
+        let candidate = dir.join(SYSTEM_RG_NAME);
+        if candidate.is_file() && !candidates.contains(&candidate) {
+            candidates.push(candidate);
+        }
+    }
+    candidates
+}
+
+fn resolve_system_rg_candidates() -> Vec<PathBuf> {
+    // Some hermetic test runners set RUNFILES_DIR and ship rg as a data
+    // dependency rather than on PATH. Only consulted after bundled/override
+    // candidates have failed.
+    #[cfg(not(bundle_rg))]
+    let mut candidates = {
+        let mut found = Vec::new();
+        if let Ok(rf) = std::env::var("RUNFILES_DIR")
+            && let Ok(entries) = std::fs::read_dir(PathBuf::from(rf))
+        {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if name.to_string_lossy().contains("ripgrep_hermetic") {
+                    for sub in ["amd64/rg", "arm64/rg", "rg"] {
+                        let candidate = entry.path().join(sub);
+                        if candidate.exists() {
+                            found.push(candidate);
                         }
                     }
                 }
-                Ok(PathBuf::from("rg"))
             }
-        })
-        .clone()
-        .map_err(io::Error::other)
+        }
+        found
+    };
+    #[cfg(bundle_rg)]
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for candidate in system_rg_candidates_from_path(std::env::var_os("PATH").as_deref()) {
+        if !candidates.contains(&candidate) {
+            candidates.push(candidate);
+        }
+    }
+    candidates
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RgStage {
+    Cached,
+    Override,
+    Bundled,
+    System,
+    Done,
+}
+
+/// Lazy candidate iterator for one launch attempt. Expensive stages (bundled
+/// extraction checks and PATH scanning) only run when earlier candidates fail.
+struct RgCandidates {
+    cached: Option<RgCandidate>,
+    tried: Vec<PathBuf>,
+    failures: Vec<RgAttemptFailure>,
+    stage: RgStage,
+    system: Option<std::vec::IntoIter<PathBuf>>,
+    system_has_candidates: bool,
+    #[cfg(test)]
+    test_candidates: Option<std::vec::IntoIter<RgCandidate>>,
+}
+
+impl RgCandidates {
+    #[cfg(test)]
+    fn for_test(candidates: Vec<RgCandidate>) -> Self {
+        Self {
+            cached: None,
+            tried: Vec::new(),
+            failures: Vec::new(),
+            stage: RgStage::Done,
+            system: None,
+            system_has_candidates: true,
+            test_candidates: Some(candidates.into_iter()),
+        }
+    }
+
+    fn new() -> Self {
+        let cached = cached_rg();
+        Self {
+            stage: if cached.is_some() {
+                RgStage::Cached
+            } else {
+                RgStage::Override
+            },
+            cached,
+            tried: Vec::new(),
+            failures: Vec::new(),
+            system: None,
+            system_has_candidates: false,
+            #[cfg(test)]
+            test_candidates: None,
+        }
+    }
+
+    fn mark_tried(&mut self, path: &Path) -> bool {
+        if self.tried.iter().any(|tried| tried == path) {
+            false
+        } else {
+            self.tried.push(path.to_path_buf());
+            true
+        }
+    }
+
+    fn next(&mut self) -> Option<RgCandidate> {
+        #[cfg(test)]
+        if let Some(candidate) = self
+            .test_candidates
+            .as_mut()
+            .and_then(|iter| iter.next())
+        {
+            return Some(candidate);
+        }
+        loop {
+            match self.stage {
+                RgStage::Cached => {
+                    self.stage = RgStage::Override;
+                    if let Some(candidate) = self.cached.take()
+                        && self.mark_tried(&candidate.path)
+                    {
+                        return Some(candidate);
+                    }
+                }
+                RgStage::Override => {
+                    self.stage = RgStage::Bundled;
+                    let Some(raw) = std::env::var_os("RG_BIN_PATH") else {
+                        continue;
+                    };
+                    let path = PathBuf::from(raw);
+                    if path.as_os_str().is_empty() {
+                        continue;
+                    }
+                    let candidate = RgCandidate {
+                        path,
+                        origin: RgOrigin::Override,
+                    };
+                    if self.mark_tried(&candidate.path) {
+                        return Some(candidate);
+                    }
+                }
+                RgStage::Bundled => {
+                    self.stage = RgStage::System;
+                    #[cfg(bundle_rg)]
+                    match resolve_bundled_rg() {
+                        Ok(path) => {
+                            let candidate = RgCandidate {
+                                path,
+                                origin: RgOrigin::Bundled,
+                            };
+                            if self.mark_tried(&candidate.path) {
+                                return Some(candidate);
+                            }
+                        }
+                        Err(error) => self.failures.push(RgAttemptFailure {
+                            origin: RgOrigin::Bundled,
+                            path: None,
+                            reason: error.to_string(),
+                        }),
+                    }
+                    #[cfg(not(bundle_rg))]
+                    self.failures.push(RgAttemptFailure {
+                        origin: RgOrigin::Bundled,
+                        path: None,
+                        reason: "当前构建未内置 ripgrep（仅 release 或设置 ECHO_AGENT_TOOLS_BUNDLE_RG_PATH 时打包）".to_string(),
+                    });
+                }
+                RgStage::System => {
+                    if self.system.is_none() {
+                        self.system = Some(resolve_system_rg_candidates().into_iter());
+                    }
+                    while let Some(path) = self.system.as_mut().and_then(|iter| iter.next()) {
+                        self.system_has_candidates = true;
+                        let candidate = RgCandidate {
+                            path,
+                            origin: RgOrigin::System,
+                        };
+                        if self.mark_tried(&candidate.path) {
+                            return Some(candidate);
+                        }
+                    }
+                    if !self.system_has_candidates {
+                        self.failures.push(RgAttemptFailure {
+                            origin: RgOrigin::System,
+                            path: None,
+                            reason: String::new(),
+                        });
+                    }
+                    self.stage = RgStage::Done;
+                }
+                RgStage::Done => return None,
+            }
+        }
+    }
+
+    fn record_spawn_failure(&mut self, candidate: &RgCandidate, error: &io::Error) {
+        clear_cached_rg(&candidate.path);
+        self.failures.push(RgAttemptFailure {
+            origin: candidate.origin,
+            path: Some(candidate.path.clone()),
+            reason: error.to_string(),
+        });
+    }
+
+    fn into_error(mut self) -> RgLaunchError {
+        if self.failures.is_empty() {
+            self.failures.push(RgAttemptFailure {
+                origin: RgOrigin::System,
+                path: None,
+                reason: String::new(),
+            });
+        }
+        RgLaunchError::from_failures(self.failures)
+    }
+}
+
+/// Spawn ripgrep using the cached working candidate, or fall back through
+/// `RG_BIN_PATH` -> bundled rg -> absolute PATH entries. Fallback happens on
+/// both resolution and spawn failures.
+pub fn spawn_rg_with_fallback<F>(build: F) -> Result<(Child, RgCandidate), RgLaunchError>
+where
+    F: FnMut(&Path) -> Command,
+{
+    let result = spawn_with_candidates(RgCandidates::new(), build);
+    if let Ok((_, candidate)) = &result {
+        cache_rg(candidate);
+    }
+    result
+}
+
+fn spawn_with_candidates<F>(
+    mut candidates: RgCandidates,
+    mut build: F,
+) -> Result<(Child, RgCandidate), RgLaunchError>
+where
+    F: FnMut(&Path) -> Command,
+{
+    while let Some(candidate) = candidates.next() {
+        let mut command = build(&candidate.path);
+        match command.spawn() {
+            Ok(child) => return Ok((child, candidate)),
+            Err(error) => {
+                tracing::debug!(
+                    path = %candidate.path.display(),
+                    origin = ?candidate.origin,
+                    %error,
+                    "ripgrep candidate failed to start"
+                );
+                candidates.record_spawn_failure(&candidate, &error);
+            }
+        }
+    }
+    Err(candidates.into_error())
+}
+
+/// Get the first resolvable ripgrep executable path without spawning it.
+///
+/// Kept for callers/tests that only need a path; search tools should use
+/// [`spawn_rg_with_fallback`] or [`output_bounded_with_rg`] so spawn-time
+/// failures also fall back.
+pub fn rg_path() -> io::Result<PathBuf> {
+    if let Some(candidate) = cached_rg() {
+        return Ok(candidate.path);
+    }
+    let mut candidates = RgCandidates::new();
+    if let Some(candidate) = candidates.next() {
+        return Ok(candidate.path);
+    }
+    Err(io::Error::other(candidates.into_error().user_message()))
 }
 
 pub fn unavailable_message(error: &dyn std::fmt::Display) -> String {
     format!(
-        "内置搜索组件（ripgrep）无法启动：{error}。请重启 EchoAgent；如果问题持续，请修复或重新安装客户端。\
+        "搜索组件（ripgrep）无法启动：{error}。请重启 EchoAgent；如果问题持续，请修复或重新安装客户端。\
          临时恢复可在启动客户端前将 RG_BIN_PATH 指向可用的 rg 可执行文件。"
     )
 }
@@ -150,6 +494,8 @@ pub struct BoundedRgOutput {
 pub enum BoundedRgError {
     #[error("{0}")]
     Spawn(#[source] io::Error),
+    #[error("{0}")]
+    Launch(#[source] RgLaunchError),
     #[error("搜索超过 {0} 秒未完成")]
     Timeout(u64),
     #[error("读取搜索输出失败：{0}")]
@@ -166,6 +512,10 @@ impl BoundedRgError {
                 unavailable_message(&source),
             )
             .with_source(source),
+            Self::Launch(error) => echo_agent_tool_runtime::ToolError::service_unavailable(
+                error.user_message(),
+            )
+            .with_source(error),
             Self::Timeout(seconds) => echo_agent_tool_runtime::ToolError::timeout(
                 tool_id,
                 format!(
@@ -174,7 +524,7 @@ impl BoundedRgError {
             ),
             Self::Io(source) => echo_agent_tool_runtime::ToolError::execution(
                 tool_id,
-                format!("读取内置搜索组件输出失败：{source}"),
+                format!("读取搜索组件输出失败：{source}"),
             )
             .with_source(source),
         }
@@ -204,7 +554,32 @@ pub async fn output_bounded(
     max_stdout: usize,
     max_stderr: usize,
 ) -> Result<BoundedRgOutput, BoundedRgError> {
-    let mut child = command.spawn().map_err(BoundedRgError::Spawn)?;
+    let child = command.spawn().map_err(BoundedRgError::Spawn)?;
+    output_bounded_child(child, timeout, max_stdout, max_stderr).await
+}
+
+/// Build and spawn ripgrep through the shared fallback chain, then read its
+/// output with the same bounds as [`output_bounded`].
+pub async fn output_bounded_with_rg<F>(
+    build: F,
+    timeout: std::time::Duration,
+    max_stdout: usize,
+    max_stderr: usize,
+) -> Result<BoundedRgOutput, BoundedRgError>
+where
+    F: FnMut(&Path) -> Command,
+{
+    let (child, _candidate) =
+        spawn_rg_with_fallback(build).map_err(BoundedRgError::Launch)?;
+    output_bounded_child(child, timeout, max_stdout, max_stderr).await
+}
+
+async fn output_bounded_child(
+    mut child: Child,
+    timeout: std::time::Duration,
+    max_stdout: usize,
+    max_stderr: usize,
+) -> Result<BoundedRgOutput, BoundedRgError> {
     let stdout = child
         .stdout
         .take()
@@ -310,5 +685,80 @@ mod tests {
 
         assert!(matches!(error, BoundedRgError::Spawn(_)));
         assert!(unavailable_message(&error).contains("RG_BIN_PATH"));
+    }
+
+    #[test]
+    fn system_rg_candidates_only_use_absolute_path_entries() {
+        let temp = tempfile::TempDir::new().expect("temp dir");
+        let bin_dir = temp.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let expected = bin_dir.join(SYSTEM_RG_NAME);
+        std::fs::write(&expected, b"").unwrap();
+
+        let path =
+            std::env::join_paths([PathBuf::from("."), bin_dir.clone()]).expect("join PATH");
+        let found = system_rg_candidates_from_path(Some(path.as_os_str()));
+
+        assert_eq!(found, vec![expected]);
+    }
+
+    #[test]
+    fn launch_error_message_lists_attempts_and_recovery_steps() {
+        let error = RgLaunchError::from_failures(vec![
+            RgAttemptFailure {
+                origin: RgOrigin::Override,
+                path: Some(PathBuf::from("/missing/rg")),
+                reason: "not found".to_string(),
+            },
+            RgAttemptFailure {
+                origin: RgOrigin::Bundled,
+                path: None,
+                reason: "permission denied".to_string(),
+            },
+            RgAttemptFailure {
+                origin: RgOrigin::System,
+                path: None,
+                reason: String::new(),
+            },
+        ]);
+        let message = error.user_message();
+        assert!(message.contains("RG_BIN_PATH 指向的 /missing/rg 无法启动"));
+        assert!(message.contains("内置 ripgrep 释放失败：permission denied"));
+        assert!(message.contains("系统 PATH 中未找到可用的 ripgrep"));
+        assert!(message.contains("重新安装客户端"));
+    }
+
+    #[tokio::test]
+    async fn spawn_falls_back_after_spawn_failure() {
+        let temp = tempfile::TempDir::new().expect("temp dir");
+        let missing = temp.path().join("missing-rg");
+        let current = std::env::current_exe().expect("current test exe");
+        let candidates = RgCandidates::for_test(vec![
+            RgCandidate {
+                path: missing.clone(),
+                origin: RgOrigin::Override,
+            },
+            RgCandidate {
+                path: current.clone(),
+                origin: RgOrigin::System,
+            },
+        ]);
+
+        let (mut child, candidate) = spawn_with_candidates(candidates, |path| {
+            let mut command = if path == missing {
+                Command::new(path)
+            } else {
+                let mut command = Command::new(&current);
+                command.arg("--list");
+                command
+            };
+            command.stdout(Stdio::null()).stderr(Stdio::null());
+            command
+        })
+        .expect("second candidate should start");
+
+        assert_eq!(candidate.origin, RgOrigin::System);
+        assert_eq!(candidate.path, current);
+        let _ = child.wait().await;
     }
 }
