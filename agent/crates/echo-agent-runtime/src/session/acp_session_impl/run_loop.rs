@@ -726,12 +726,19 @@ pub(super) async fn run_session(
                     // Poll configured timers while memory is disabled too: the
                     // live config can be re-enabled without an actor command.
                     // A disabled select! branch would otherwise stay asleep.
-                    if session.memory.is_enabled()
-                        && !session.memory.is_flushing.load(std::sync::atomic::Ordering::Relaxed) {
+                    let memory_ready = session.memory.is_enabled()
+                        && !session
+                            .memory
+                            .is_flushing
+                            .load(std::sync::atomic::Ordering::Relaxed);
+                    if memory_ready && session.is_idle_for_memory_flush().await {
                         session.memory.jobs.spawn({
                             let session = session.clone();
                             async move { session.queue_memory_extraction().await; }
                         });
+                    } else if memory_ready {
+                        tracing::debug!(target: echo_agent_telemetry::memory_log::TARGET,
+                            "MEMORY_IDLE_FLUSH: skipped — session is still busy");
                     }
                     // Reset for next idle period
                     if let Some(timeout) = session.idle_flush_timeout {
@@ -2708,10 +2715,22 @@ pub(super) async fn run_session(
                             session.emit_buffered(notification).await;
                         }
                         if turn_ran && turn_succeeded {
-                            session.queue_memory_extraction().await;
+                            if let Err(error) = session.checkpoint_memory_extraction().await {
+                                tracing::warn!(%error, "could not checkpoint memory extraction");
+                            }
                         }
                     }).await;
-                    if !owned_completion || !turn_ran {
+                    if !owned_completion {
+                        continue;
+                    }
+                    if !turn_ran {
+                        // An owned completion that ran no model turn still ends
+                        // an activity period; start a fresh quiet period.
+                        if let Some(timeout) = session.idle_flush_timeout {
+                            idle_flush_sleep
+                                .as_mut()
+                                .reset(tokio::time::Instant::now() + timeout);
+                        }
                         continue;
                     }
                     // Drain any monitor events that were routed to the mid-turn buffer
@@ -2741,6 +2760,13 @@ pub(super) async fn run_session(
                     SessionActor::maybe_start_running_task(session.clone(), completion_tx.clone()).await;
                     // If no user prompt started, check for pending notifications
                     SessionActor::maybe_drain_notifications(session.clone(), completion_tx.clone()).await;
+                    // Quiet period for background memory extraction starts after
+                    // turn-end work has settled.
+                    if let Some(timeout) = session.idle_flush_timeout {
+                        idle_flush_sleep
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + timeout);
+                    }
                     session.emit_session_idle_if_idle().await;
                     // Layer-3 LazinessDetector: spawn an idle-triggered
                     // classifier dispatch. The method is a no-op when the
