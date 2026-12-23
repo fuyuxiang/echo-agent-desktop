@@ -1956,6 +1956,7 @@ impl SessionActor {
                 .await
                 .unwrap_or_default();
             let mut verified = Vec::new();
+            let mut observed = Vec::new();
             if let Some(observation) = output_observation {
                 let folder = crate::session::persistence::session_dir(&self.session_info);
                 let task = delivery.clone();
@@ -1963,16 +1964,21 @@ impl SessionActor {
                 let completed = matches!(&result, Ok(TurnOutcome::Completed { refusal: None, .. }));
                 match tokio::task::spawn_blocking(move || {
                     let paths = task.publish_outputs(observation, &folder)?;
+                    let mut observed = Vec::new();
                     if completed {
-                        if let Err(error) = task.publish_review(&folder, &session, &paths) {
-                            tracing::warn!(%error, "Could not save output review");
+                        match task.publish_review(&folder, &session, &paths) {
+                            Ok(found) => observed = found,
+                            Err(error) => tracing::warn!(%error, "Could not save output review"),
                         }
                     }
-                    Ok::<_, std::io::Error>(paths)
+                    Ok::<_, std::io::Error>((paths, observed))
                 })
                 .await
                 {
-                    Ok(Ok(paths)) => verified = paths,
+                    Ok(Ok((paths, found))) => {
+                        verified = paths;
+                        observed = found;
+                    }
                     _ => tracing::warn!("Could not record desktop file changes"),
                 }
             }
@@ -1982,11 +1988,12 @@ impl SessionActor {
                 ..
             }) = &mut result
             {
-                let missing = delivery.unverified(&verified);
+                let missing = delivery.missing_declared(&verified, &observed);
                 if !missing.is_empty() {
-                    // A missing receipt warrants a disclosure, never a new write.
+                    // An unresolved missing deliverable warrants a plain
+                    // disclosure, never a new write or a user-facing review task.
                     let warning = format!(
-                        "以下计划交付的文件尚未核实，请以实际文件为准：{}",
+                        "以下声明的文件未找到或无法打开，请核对：{}",
                         missing.join("、")
                     );
                     // File provenance is independent of JSON/schema validation.
