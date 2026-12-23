@@ -1578,9 +1578,13 @@ export function ChatView({
             onRewind: hasContent || undoableEmptySession === sessionId ? () => setHistoryAction("rewind") : undefined,
             onFork: hasContent && onForked ? () => { void startContinuation(); } : undefined,
           }} historyDisabled={historyDisabled || replacingTurn || continuationPending || retryBlocked}
-          searchable={searchable} activeView={workspaceView} onView={openWorkspace} onCloseView={closeWorkspace}
+          searchable={searchable} activeView={workspaceView} onView={openWorkspace}
           onToggleWorkspace={() => {
+            const handOffFocus = document.activeElement?.classList.contains("session-header__workspace-toggle");
             transitionWorkspace(workspaceViewRef.current ? null : restoredWorkspace(workspaceOwner) ?? "start");
+            if (handOffFocus && workspaceViewRef.current) requestAnimationFrame(() => {
+              document.querySelector<HTMLElement>('#session-workspace .tool-side-panel__actions button[aria-label="关闭面板"]')?.focus();
+            });
           }}
           onFind={() => findOpen ? closeFind() : openFind()} findOpen={findOpen}
         />}

@@ -97,7 +97,7 @@ try {
     await category("网页");
     const url=page.getByRole("textbox",{name:"预览网址"}); await url.fill("https://example.com/draft");
     await category("变更"); await category("网页"); assert.equal(await url.inputValue(),"https://example.com/draft");
-    await page.getByRole("button",{name:"收起工作区",exact:true}).click();
+    await panel.getByRole("button",{name:"关闭面板",exact:true}).click();
     await page.getByRole("button",{name:"展开工作区",exact:true}).click();
     await url.waitFor(); assert.equal(await url.inputValue(),"https://example.com/draft");
     const panelGeometry=await panel.evaluate(e=>({width:e.clientWidth,overflow:e.scrollWidth>e.clientWidth+1}));

@@ -56,8 +56,16 @@ export async function validateWorkspacePresentation(browser, base) {
     await middle.click();
     assert.equal(await emptyResults.getAttribute("aria-disabled"), "true");
     await page.keyboard.press("Escape");
-    await page.getByRole("button", { name: "展开工作区", exact: true }).click();
+    const expand = page.getByRole("button", { name: "展开工作区", exact: true });
+    const expandBox = await expand.boundingBox();
+    await expand.click();
     await tab("新标签页").waitFor();
+    assert.equal(await header.getByRole("button", { name: "展开工作区", exact: true }).count(), 0, "Header expand entry yields to the workspace panel");
+    const collapseBox = await panel.getByRole("button", { name: "关闭面板", exact: true }).boundingBox();
+    assert.ok(expandBox && collapseBox
+      && Math.abs(expandBox.x - collapseBox.x) < 1 && Math.abs(expandBox.y - collapseBox.y) < 1
+      && Math.abs(expandBox.width - collapseBox.width) < 1 && Math.abs(expandBox.height - collapseBox.height) < 1,
+      `Workspace collapse control takes over the expand entry position: ${JSON.stringify({ expandBox, collapseBox })}`);
     assert.equal(await mainTabs.getByRole("tab").count(), 1);
     assert.equal(await tab("新标签页").getAttribute("aria-selected"), "true");
     await panel.getByRole("button", { name: "关闭标签 新标签页", exact: true }).click();

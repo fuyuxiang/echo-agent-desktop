@@ -85,7 +85,7 @@ try {
             assert.equal(tabs.tabCount, 1, "The launcher has a single tab and no permanent category strip");
           }
         }
-        await page.getByRole("button", { name: "收起工作区", exact: true }).click();
+        await page.getByRole("button", { name: "关闭面板", exact: true }).click();
       }
       if (platform === "mac" && collapsed) {
         assert.equal(geometry.header.y, 0, "Collapsed macOS session header stays in the top row");
