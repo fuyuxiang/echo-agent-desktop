@@ -1583,7 +1583,7 @@ export function ChatView({
             const handOffFocus = document.activeElement?.classList.contains("session-header__workspace-toggle");
             transitionWorkspace(workspaceViewRef.current ? null : restoredWorkspace(workspaceOwner) ?? "start");
             if (handOffFocus && workspaceViewRef.current) requestAnimationFrame(() => {
-              document.querySelector<HTMLElement>('#session-workspace .tool-side-panel__actions button[aria-label="关闭面板"]')?.focus();
+              document.querySelector<HTMLElement>('#session-workspace .tool-side-panel__actions button[aria-label="收起工作区"]')?.focus();
             });
           }}
           onFind={() => findOpen ? closeFind() : openFind()} findOpen={findOpen}

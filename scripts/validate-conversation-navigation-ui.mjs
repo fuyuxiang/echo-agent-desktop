@@ -88,6 +88,7 @@ try {
     assert.equal(await panel.locator(".artifacts-list:visible").count(), 0);
     await panel.getByRole("button",{name:"关闭标签 report.md",exact:true}).click();
     assert.equal(await page.locator(".artifact-file-preview:visible").count(),0);
+    if (!await page.getByRole("button",{name:"成果与进度",exact:true}).isVisible()) await panel.getByRole("button",{name:"收起工作区",exact:true}).click();
     await category("成果");
     await resultMenu.getByRole("menuitem",{name:/^report\.md/}).click();
     await workspaceFileAction(page, "查看关联工具");
@@ -97,14 +98,14 @@ try {
     await category("网页");
     const url=page.getByRole("textbox",{name:"预览网址"}); await url.fill("https://example.com/draft");
     await category("变更"); await category("网页"); assert.equal(await url.inputValue(),"https://example.com/draft");
-    await panel.getByRole("button",{name:"关闭面板",exact:true}).click();
+    await panel.getByRole("button",{name:"收起工作区",exact:true}).click();
     await page.getByRole("button",{name:"展开工作区",exact:true}).click();
     await url.waitFor(); assert.equal(await url.inputValue(),"https://example.com/draft");
     const panelGeometry=await panel.evaluate(e=>({width:e.clientWidth,overflow:e.scrollWidth>e.clientWidth+1}));
     assert.equal(panelGeometry.overflow,false);
     await page.screenshot({path:join(output,`${width}-${theme}-workspace.png`)});
     evidence.push({width,height,theme,geometry,panelGeometry});
-    await panel.getByRole("button", { name: "关闭面板", exact: true }).click();
+    await panel.getByRole("button", { name: "收起工作区", exact: true }).click();
   }
   // Use the production tree with a nested native directory response; the base
   // empty-tree fixture cannot detect lost expansion or generated-file identity.
@@ -185,6 +186,7 @@ try {
   assert(touchTargets.every(item=>item.width>=36 && item.height>=36));
   await touch.screenshot({path:join(output,"touch-reduced-motion.png")}); await touch.close();
   await page.setViewportSize({ width: 1024, height: 768 });
+  await page.evaluate(() => localStorage.removeItem("echoagent.workspace-presentation.v1"));
   await page.goto(`${base}&state=files&theme=dark`);
   await page.locator(".session-header").waitFor();
   await page.evaluate(() => {

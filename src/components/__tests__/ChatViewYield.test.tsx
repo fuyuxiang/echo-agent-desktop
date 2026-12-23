@@ -956,7 +956,7 @@ describe("ChatView pause/yield/resume 闭环", () => {
     expect(viewport.scrollTop).toBe(1600);
     expect(screen.queryByRole("region", { name: "任务进度" })).toBeNull();
     workspaceItem(label === "运行" ? "运行与协作" : "文件变更");
-    fireEvent.click(screen.getByRole("button", { name: label === "运行" ? "收起任务进度" : "关闭面板" }));
+    fireEvent.click(screen.getByRole("button", { name: label === "运行" ? "收起任务进度" : "收起工作区" }));
     fireEvent.scroll(viewport);
     expect(viewport.scrollTop).toBe(1600);
     expect(screen.queryByRole("button", { name: "回到最新消息" })).toBeNull();
@@ -976,7 +976,7 @@ describe("ChatView pause/yield/resume 闭环", () => {
     fireEvent.scroll(viewport);
     workspaceItem("文件变更");
     expect(viewport.scrollTop).toBe(600);
-    fireEvent.click(screen.getByRole("button", {name: "关闭面板"}));
+    fireEvent.click(screen.getByRole("button", {name: "收起工作区"}));
     expect(viewport.scrollTop).toBe(600);
     expect(screen.getByRole("button", { name: "回到最新消息" })).toBeInTheDocument();
   });
@@ -1872,7 +1872,7 @@ describe("session workbench entry paths", () => {
     workspaceItem("文件变更");
     expect(screen.getByRole("complementary",{name:"工作区面板"})).toBeVisible();
     expect(screen.getByRole("region",{name:"文件变更"})).toBeVisible();
-    fireEvent.click(screen.getByRole("button",{name:"关闭面板"}));
+    fireEvent.click(screen.getByRole("button",{name:"收起工作区"}));
     expect(screen.queryByRole("region",{name:"文件变更"})).toBeNull();
   });
   it("只有文本计划的审批也直接提示，并可进入原计划审批组件", () => {
@@ -2108,12 +2108,12 @@ describe("session workbench entry paths", () => {
     fireEvent.click(screen.getByRole("button", { name: "在工作区查看详情" }));
     expect(viewport.scrollTop).toBe(following ? 1600 : 600);
     expect(screen.queryByRole("region", { name: "任务进度" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "关闭面板" }));
+    fireEvent.click(screen.getByRole("button", { name: "收起工作区" }));
     viewport.scrollTop = 900;
     fireEvent.wheel(viewport, { deltaY: -1 });
     fireEvent.scroll(viewport);
     workspaceItem("文件变更");
-    fireEvent.click(screen.getByRole("button", { name: "关闭面板" }));
+    fireEvent.click(screen.getByRole("button", { name: "收起工作区" }));
     expect(viewport.scrollTop).toBe(900);
     expect(screen.getByRole("button", { name: "回到最新消息" })).toBeInTheDocument();
   });
