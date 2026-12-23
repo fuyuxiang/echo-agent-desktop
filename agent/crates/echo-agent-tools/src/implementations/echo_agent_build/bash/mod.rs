@@ -1622,6 +1622,9 @@ ${%- if shell_uses_semicolon %}
 ${%- endif %}
 ${%- if not has_unix_utilities %}
   - The Unix utilities `grep`, `head`, `tail`, `sed`, `awk`, and `find` are NOT available in this shell. Use the dedicated tools instead.
+${%- endif %}
+${%- if is_windows and not has_unix_utilities %}
+  - This is a Windows shell (PowerShell by default), not bash/POSIX. Do not use Bash heredoc syntax such as `<<EOF` or `<<'PY'`. To create scripts or files, prefer the dedicated file-writing tool; if inline scripting is needed, use a single-line invocation such as `python -c "..."` (or a PowerShell here-string on PowerShell).
 ${%- endif %}"#
     }
 
@@ -1637,6 +1640,9 @@ ${%- if shell_uses_semicolon %}
 ${%- endif %}
 ${%- if not has_unix_utilities %}
   - The Unix utilities `grep`, `head`, `tail`, `sed`, `awk`, and `find` are NOT available in this shell. Use the dedicated tools instead.
+${%- endif %}
+${%- if is_windows and not has_unix_utilities %}
+  - This is a Windows shell (PowerShell by default), not bash/POSIX. Do not use Bash heredoc syntax such as `<<EOF` or `<<'PY'`. To create scripts or files, prefer the dedicated file-writing tool; if inline scripting is needed, use a single-line invocation such as `python -c "..."` (or a PowerShell here-string on PowerShell).
 ${%- endif %}"#
     }
 
@@ -5687,6 +5693,10 @@ mod tests {
                 !out.contains("'&&' is not supported"),
                 "must not emit the `;`-chaining note on Unix, got:\n{out}"
             );
+            assert!(
+                !out.contains("Do not use Bash heredoc"),
+                "must not emit the heredoc warning on Unix, got:\n{out}"
+            );
             // The OS-neutral contract (timeout/kill mechanics) is still present.
             assert!(out.contains("disables the wrapper timeout"));
         }
@@ -5700,6 +5710,14 @@ mod tests {
             assert!(
                 out.contains("'&&' is not supported in this shell"),
                 "missing the `;`-chaining note, got:\n{out}"
+            );
+            assert!(
+                out.contains("This is a Windows shell (PowerShell by default), not bash/POSIX"),
+                "missing Windows shell dialect note, got:\n{out}"
+            );
+            assert!(
+                out.contains("Do not use Bash heredoc syntax"),
+                "missing Bash heredoc warning, got:\n{out}"
             );
             // The verbose legacy discouragement wording must not return.
             assert!(
@@ -5753,6 +5771,10 @@ mod tests {
                 git_bash.contains("You do not need to use '&' at the end"),
                 "Git Bash must keep the `&` note, got:\n{git_bash}"
             );
+            assert!(
+                !git_bash.contains("Do not use Bash heredoc"),
+                "Git Bash supports heredocs and must not get the warning, got:\n{git_bash}"
+            );
 
             // The disabled template branches the timeout line identically.
             let pwsh_disabled = render_flags(
@@ -5773,8 +5795,10 @@ mod tests {
             let pwsh = render(BashTool::default_description_template_disabled(), false);
             assert!(!unix.contains("are NOT available in this shell"));
             assert!(!unix.contains("'&&' is not supported"));
+            assert!(!unix.contains("Do not use Bash heredoc"));
             assert!(pwsh.contains("are NOT available in this shell"));
             assert!(pwsh.contains("'&&' is not supported in this shell"));
+            assert!(pwsh.contains("Do not use Bash heredoc"));
         }
     }
 }
