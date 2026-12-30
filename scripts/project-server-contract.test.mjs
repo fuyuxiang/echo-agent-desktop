@@ -347,3 +347,68 @@ projectContract("preserves slide order and excludes hidden slides and notes in a
     expect(await read()).toMatchObject({ assets: [], automaticMemories: [] });
   }, { projectEchoAnalysis: true, chatModel: "vision-test", chatBaseUrl: "https://test.invalid/v1",
     chatKey: "not-a-secret", vlmUseChat: true });
+
+projectContract("confines search keywords and expert review to their separate authorizations",
+  async ({ id, base, request, project, read }) => {
+    const { useProjectConversation } = await import("../src/lib/project-conversation");
+    const { projectCollaborationCapabilities } = await import("../src/lib/team-project-client");
+    const { stageChatFiles, useChatFileDraft, removeChatFiles } = await import("../src/lib/project-chat-files");
+    const scope = "account:" + id;
+    const path = base + "/conversation";
+    const expert = randomUUID();
+    const { projectEchoRevision: gatewayRevision } = await projectCollaborationCapabilities();
+    await request("PUT", path + "/experts/" + expert, { name: "评估", mode: "mention" });
+    const queries = [], reviews = [];
+    vi.stubGlobal("fetch", async (url, init) => {
+      const input = JSON.parse(init.body);
+      if (String(url) === "https://public.invalid/search") {
+        queries.push(input);
+        return Response.json({ results: [{ title: "参考", url: "https://public.invalid/result", snippet: "PUBLIC_SNIPPET" }] });
+      }
+      const [system, user] = input.messages;
+      const isReview = system.content.includes("只读专业顾问");
+      if (isReview) reviews.push(JSON.parse(user.content));
+      const content = isReview ? {text:"REVIEW_DONE", citationIds:[], memory:"do-not-retain"}
+        : system.content.includes("当前项目的 Echo") ? {mode:"general", answer:"PUBLIC_ANALYSIS [1]"} : {actions:[]};
+      return Response.json({ choices:[{message:{content:JSON.stringify(content)}}] });
+    });
+    const { result, unmount } = renderHook(() => ({
+      files: useChatFileDraft(scope).files,
+      chat: useProjectConversation({ projectId:project.id, sharedId:id, scope, enabled:true, poll:false }),
+    }));
+    await act(async () => result.current.chat.refresh());
+    const search = result.current.chat.publicSearch;
+    expect(search.host).toEqual("public.invalid");
+    expect(result.current.chat.expertAnalysisReview).toBe(true);
+    await act(() => stageChatFiles(scope,[new File(["PRIVATE_FILE_BODY"], "项目数据.txt", {type:"text/plain"})],0));
+    const pendingFileIds = result.current.files.map(file => file.id);
+    const original = {
+      clientRequestId:randomUUID(), text:"@Echo PRIVATE_CLIENT 88019", mentionIds:["echo"], pendingFileIds,
+      echoRequest:{version:1,gatewayRevision,intent:"auto",inputs:[{source:"upload",index:0}],coverage:"question",
+        publicSearch:"policy",search:{revision:search.revision,keywords:"TypeScript release"}},
+    };
+    let posted;
+    await act(async () => {
+      posted = await result.current.chat.send(original);
+      removeChatFiles(scope,pendingFileIds);
+    });
+    const pollAnswer = replyTo => vi.waitFor(async () => {
+      const row = (await request("GET",path)).messages.find(m=>m.replyTo===replyTo);
+      expect(row?.attachmentAnalysis).toBe(true);
+      return row;
+    },{timeout:8000});
+    const reply = await pollAnswer(posted.id);
+    expect(reply.text).toContain("https://public.invalid/result");
+    const review = {clientRequestId:randomUUID(), text:"@评估 请核对", mentionIds:[expert],
+      replyTo:reply.id, reviewInput:{revision:reply.revision,gatewayRevision}};
+    let checked;
+    await act(async () => { checked = await result.current.chat.send(review); });
+    expect(await pollAnswer(checked.id)).toMatchObject({text:"REVIEW_DONE", author:{id:expert}});
+    expect(queries).toEqual([{query:"TypeScript release"}]);
+    expect(reviews).toHaveLength(1);
+    expect(reviews[0].analysis).toContain("PUBLIC_ANALYSIS");
+    expect(JSON.stringify(reviews)).not.toMatch(/PRIVATE_CLIENT|88019|PRIVATE_FILE_BODY|PUBLIC_SNIPPET/);
+    expect(await read()).toMatchObject({assets:[],automaticMemories:[]});
+    unmount();
+  }, {projectEchoAnalysis:true, chatModel:"test", chatBaseUrl:"https://test.invalid/v1", chatKey:"test-key",
+    projectSearchUrl:"https://public.invalid/search"});
