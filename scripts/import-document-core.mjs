@@ -5,8 +5,8 @@ import { dirname, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 // Update only after reviewing the exporting server commit, manifest and lockfile.
-const revision = '88df94d3a097c54f5c72ab5d813e6fb56e17bc87'
-const digest = 'a433e2b999bb2ef4fd1b3148a4fa2bc60cbc4c73e66cccd37d7bed5b32c69144'
+const revision = 'b4b9b26589acd7862c522ab4cc460ca39df8f47e'
+const digest = 'b3b96265a5470bfec09d1c8cd659155f8a65e82a0bde4e69d5c4fb0a907fb3e0'
 export const vendor = resolve(import.meta.dirname,'vendor/echo-document-core')
 const sha = data => createHash('sha256').update(data).digest('hex')
 

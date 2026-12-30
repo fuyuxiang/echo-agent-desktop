@@ -10,7 +10,7 @@ export function needsLocalOnly(q: string) {
   return /(?:仅|只)(?:在|允许)?本[地机]|(?:不|别|禁止|不可|无需|请勿)(?:要|得|允许)?(?:向外|对外)?(?:上传|外发|联网|发给模型|传出|发送|调用模型)(?!图)|local[ -]only|do not upload/i.test(q)
 }
 
-export function planReading({ question, mode, full, pages, multiFile }: Request): ReadingPlan {
+export function planReading({ question, mode, pages, multiFile }: Request): ReadingPlan {
   const deny = (blocked: string): ReadingPlan => ({ blocked, allowTransfer:false, visual:'none' })
   question = normalizeOrdinals(question)
   const requested = requestedPages(question)
