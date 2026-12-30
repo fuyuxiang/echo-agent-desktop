@@ -17,5 +17,15 @@
   "retireDecision": "停用决定 target",
   "inviteMember": "邀请准确用户名 name，value 为 viewer/collaborator/admin",
   "changeRole": "更改 memberId 的项目角色 value",
-  "removeMember": "移除成员 memberId"
+  "removeMember": "移除成员 memberId",
+  "listAutomations": "列出本机计划及运行状态；关联项目需 projectId",
+  "weeklyReport": "定时项目周报，name、projectId、day (MO TU WE TH FR SA SU)、time (本机 HH:MM)，仅本项目当周登记记录，不传 text",
+  "createAutomation": "创建定时任务，name、text（独立长期指令，禁止临时附件和路径）、day（DAILY 或周几代码）、time",
+  "rescheduleAutomation": "修改计划 target，day、time",
+  "pauseAutomation": "暂停计划 target",
+  "resumeAutomation": "恢复计划 target",
+  "runAutomation": "立即启动计划 target",
+  "deleteAutomation": "删除计划 target",
+  "stopAutomation": "停止运行记录 target",
+  "resultAutomation": "查询运行记录 target 的状态和输出，微信仅回报实际运行状态"
 }
