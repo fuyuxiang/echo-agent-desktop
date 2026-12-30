@@ -904,10 +904,14 @@ fn resolve_team_context(
 ) -> Result<Option<(Value, String)>, String> {
     // A team-only worker may have no local record. An invalidated binding must
     // stop the caller before it also resolves automatic project memories.
-    let Some(local) = local else { return Ok(None) };
     if snapshot["id"] != binding.project_id
-        || !maps_team_project(local, &binding.account_id, &binding.project_id)
+        || binding.project_id.is_empty()
+        || binding.account_id.is_empty()
     {
+        return Err("项目或账号身份已变化，请重新打开项目".into());
+    }
+    let Some(local) = local else { return Ok(None) };
+    if !maps_team_project(local, &binding.account_id, &binding.project_id) {
         return Err("团队项目关联已变化，请重新打开项目".into());
     }
     let Some(row) = session_conversation(local, session) else {
@@ -2224,6 +2228,9 @@ mod tests {
             super::resolve_team_context(project, "mine", &binding, &snapshot)
         };
         assert_eq!(resolve(None).unwrap(), None);
+        assert!(
+            super::resolve_team_context(None, "mine", &binding, &json!({"id":"other"})).is_err()
+        );
         let (memory, _) = resolve(Some(&local)).unwrap().unwrap();
         assert_eq!(memory["confirmedDecisions"][0]["content"], "TEAM_ONLY");
         local["sharedProjects"]["a"] = json!("other");
