@@ -31,6 +31,7 @@ mod document_export;
 mod document_reader;
 mod document_render;
 mod document_store;
+mod document_turn;
 mod document_verification;
 mod document_workspace;
 mod embedded_mcp;
