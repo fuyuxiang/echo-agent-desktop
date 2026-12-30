@@ -103,8 +103,9 @@
   "deviceUpdate": "检查当前版本、可用更新及下载状态",
   "deviceDownload": "下载已查到的更新版本 target",
   "deviceInstall": "打开指定版本 target 的安装页，重启交给桌面处理，结果查 deviceUpdate",
-  "deviceSettings": "打开设置子页 value（model、personalize、security、agent-mail、notify-channels、shortcuts、usage、data、general、archived、help、memory、personal-memory），不代表修改成功",
+  "deviceSettings": "打开桌面操作入口 value（model、personalize、security、agent-mail、notify-channels、shortcuts、usage、data、general、archived、help、memory、personal-memory、connector、expert、skill、plugin、knowledge、meeting、automation），须本人操作并再查结果",
   "sessionDelete": "删除本人空闲任务 target 及侧边聊天、草稿，不可撤销",
   "sessionExpert": "为本人任务 target 绑定已安装专家 resourceId（专家名），不代表已经执行",
-  "submitDelivery": "本人负责的团队任务 target，提交项目当前资料 resourceId 送审，可选 text 说明，不发布"
+  "submitDelivery": "本人负责的团队任务 target，提交项目当前资料 resourceId 送审，可选 text 说明，不发布",
+  "projectWorkspace": "在桌面打开 projectId 的操作入口，value 为 assignment 分工、settings 项目设置、materials 资料、schedule 定时、execute 设备执行或 submit 送审（后两者必填任务 target）；需本人操作，回查 projectDetails"
 }

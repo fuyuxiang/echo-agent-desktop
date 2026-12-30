@@ -19,7 +19,7 @@ async function prepare(ticket: ProductTicket, _navigation?: Navigation): Promise
   if (operation.startsWith("memory")) return memoryAction(ticket, _navigation);
   if (/^(model|expert|skill|connector|plugin|session)/.test(operation)) return capabilityAction(ticket, _navigation);
   if (operation.startsWith("device")) return deviceAction(ticket, _navigation);
-  return projectAction(ticket);
+  return projectAction(ticket, _navigation);
 }
 
 export async function handleProduct(ticket: ProductTicket, navigation?: Navigation): Promise<Outcome> {

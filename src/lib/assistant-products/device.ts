@@ -77,9 +77,19 @@ async function security({request:a}:ProductTicket):Promise<Plan> {
     }};
 }
 
-const settings = {model:"模型",personalize:"个性化",security:"安全","agent-mail":"智能体邮件",
+const settings = {model:"模型",personalize:"个性化",security:"安全","agent-mail":"通知记录",
   "notify-channels":"通知渠道",shortcuts:"快捷键",usage:"用量",data:"数据管理",general:"通用",
   archived:"归档",help:"关于与更新",memory:"记忆","personal-memory":"个人记忆"};
+
+const pages = {
+  connector:["连接器","请在连接器页安全填写地址和凭据，再查询连接器状态。"],
+  expert:["专家·技能·连接器","请在目录核对专家定义，再查询安装状态。"],
+  skill:["技能","请核对来源并保存，再查询技能的版本和启用状态。"],
+  plugin:["插件","请核对插件来源和信任权限，再查询插件状态。"],
+  knowledge:["知识库","请核对授权范围、资料版本和索引状态，再从对应知识库查询。"],
+  meeting:["录音转写","请在桌面选择输入或音频文件，再查询会议记录。"],
+  automation:["自动化","请在桌面设置取数来源和输出位置，再查计划和运行记录。"],
+} as const;
 
 export async function deviceAction(ticket:ProductTicket,navigation?:Navigation):Promise<Plan> {
   const {request:a}=ticket;
@@ -168,6 +178,13 @@ export async function deviceAction(ticket:ProductTicket,navigation?:Navigation):
     }};
   }
   check(a.operation === "deviceSettings");
+  if (a.value && Object.hasOwnProperty.call(pages,a.value)) {
+    const [label,hint]=pages[a.value as keyof typeof pages];
+    return {title:"打开" + label,detail:hint,version:label,apply:async () => {
+      navigation.navigate(label);
+      return waiting(hint);
+    }};
+  }
   const section=choose(a.value,Object.keys(settings) as (keyof typeof settings)[]);
   return {title:"打开设置",detail:settings[section] + " · 请在桌面核对并修改。",version:section,apply:async () => {
     navigation.settings(section);

@@ -2,11 +2,42 @@ import { useOrgSessionStore } from "@/stores/org-session-store";
 import { flushProjectPersistence, useProjectsStore } from "@/stores/projects-store";
 import { canStoreDecision } from "../project-decision";
 import { captureTeamProjectOperation, canEditTeamProject, teamProjectRequest, type ProjectAction, type TeamProjectSnapshot } from "../team-project-client";
-import { check, choose, need, type Plan, type ProductTicket } from "./common";
+import { check, choose, need, type Navigation, type Plan, type ProductTicket } from "./common";
 
 const localState = () => useProjectsStore.getState();
 const decisionSafe = (text: string) => check(canStoreDecision(text), "请移除凭证或密码后再操作。");
-const localProject = (ticket: ProductTicket): Plan => {
+const workspaceSteps = {
+  assignment:["任务分工","在项目讨论中选择原消息，核对草案、负责人和附件后确认分工，再查项目任务。"],
+  settings:["项目设置","请在桌面保存设置，重新查看项目名称和目标。工作目录和本机资源需在设置中核对。"],
+  materials:["项目资料","请在资料页核对文件及版本，导出需选择保存位置。可再查项目资料清单。"],
+  schedule:["项目定时工作","请在桌面设置长期输入和周期，保存后核对计划编号、下一次本机运行时间。"],
+  execute:["任务执行","请在任务详情核对工作目录、输入文件、执行设备和权限，再启动执行。请按任务编号复核实际状态。"],
+  submit:["任务送审","请在任务详情选择准确文件版本，核对接收方后提交。可再查交付版本与状态，发布需另行确认。"],
+} as const;
+
+function workspace(ticket:ProductTicket, navigation:Navigation | undefined, version:unknown, rows:{id:string;title:string}[]):Plan {
+  const {request:a,project,team}=ticket;
+  check(project && navigation);
+  const step=choose(a.value,Object.keys(workspaceSteps) as (keyof typeof workspaceSteps)[]);
+  const [label,hint]=workspaceSteps[step];
+  const task=rows.find(t=>t.id === a.target);
+  check((step === "execute" || step === "submit") ? task : !a.target);
+  const boundary=useOrgSessionStore.getState().boundaryRevision;
+  const target=(team?"团队项目":"本机项目") + "《" + project.name + "》 #" + project.id
+    + (task?" · " + task.title + " #" + task.id:"");
+  return {title:"打开" + label,detail:target + "\n" + hint,version:[version,task,boundary],apply:async () => {
+    check(boundary === useOrgSessionStore.getState().boundaryRevision);
+    navigation.navigate("项目");
+    const store=localState();
+    if (task) store.setPanelRequest(team ? {kind:"shared-task",sharedProjectId:project.id,taskId:task.id,boundary}
+      : {kind:"task",projectId:project.id,taskId:task.id});
+    else store.setActiveProjectId(team ? "shared:" + project.id : project.id,false,
+      step === "assignment" ? "conversation" : step === "materials" ? "asset" : step === "schedule" ? "schedule" : "settings");
+    return {waitingDesktop:true,message:"等待桌面确认 · " + target + "。"+ hint};
+  }};
+}
+
+const localProject = (ticket: ProductTicket,navigation?:Navigation): Plan => {
   const a = ticket.request;
   const store = localState();
   const p = store.projects.find(v => v.id === ticket.project?.id && v.id === a.projectId);
@@ -48,6 +79,9 @@ const localProject = (ticket: ProductTicket): Plan => {
   const assets = p.assets.filter(d => !d.originShared && !d.sourceSessionId && (d.localDocumentSource || !Object.keys(d.sharedAssets ?? {}).length));
   const decisions = (p.decisions ?? []).filter(d => !d.sourceTaskId && !d.sourceMessageId);
   switch (a.operation) {
+    case "projectWorkspace":
+      check(!Object.keys(p.sharedProjects ?? {}).length,"此本机项目已关联团队，请明确选择团队入口后再打开。");
+      return workspace(ticket,navigation,p,tasks);
     case "projectDetails":
       return {result: {id:p.id, name:p.name, goal:p.description, visibility:"private",
         tasks:tasks.slice(0,80).map(({id,title,status}) => ({id,title,status})),
@@ -98,10 +132,10 @@ const localProject = (ticket: ProductTicket): Plan => {
   }
 };
 
-export async function projectAction(ticket: ProductTicket): Promise<Plan> {
+export async function projectAction(ticket: ProductTicket,navigation?:Navigation): Promise<Plan> {
   const a = ticket.request;
   const create = a.operation === "createTeamProject";
-  if (!create && !ticket.team) return localProject(ticket);
+  if (!create && !ticket.team) return localProject(ticket,navigation);
   const identity = captureTeamProjectOperation();
   identity.assertCurrent();
   check(identity.expectedGeneration === ticket.generation);
@@ -138,6 +172,10 @@ export async function projectAction(ticket: ProductTicket): Promise<Plan> {
       delivery:delivery && {id:delivery.id,title:delivery.title,version:delivery.version,status:delivery.status}})),
     partial:p.tasks.length > 80 || p.assets.length > 80 || members.length > 80 || p.decisions.length > 30,
   }};
+  if (a.operation === "projectWorkspace") {
+    check(a.value === "materials" || canEditTeamProject(p.role));
+    return workspace(ticket,navigation,[p.revision,p.role],p.tasks);
+  }
   check(canEditTeamProject(p.role));
   const admin = p.role === "admin";
   const write = (title:string, impact:string, action:ProjectAction, body?:object, target?:string,
