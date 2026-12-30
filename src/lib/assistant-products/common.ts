@@ -1,4 +1,4 @@
-import type { SettingsSectionId } from "@/components/SettingsPanel";
+import type { SettingsDirectTarget, SettingsSectionId } from "@/components/SettingsPanel";
 import type catalog from "./catalog.json";
 
 export interface Request {
@@ -25,7 +25,8 @@ export interface ProductTicket {
   team?: boolean;
 }
 export interface Navigation {
-  settings: (section: SettingsSectionId) => void;
+  settings: (section: SettingsSectionId, target?: SettingsDirectTarget) => void;
+  connect?: () => Promise<void>;
   navigate: (label: string) => void;
 }
 export interface Outcome { result?: object; preview?: Preview }

@@ -6,6 +6,7 @@ import { libraryAction } from "./library";
 import { meetingAction } from "./meetings";
 import { memoryAction } from "./memory";
 import { capabilityAction } from "./capabilities";
+import { deviceAction } from "./device";
 import catalog from "./catalog.json";
 
 export type { Navigation, ProductTicket } from "./common";
@@ -17,6 +18,7 @@ async function prepare(ticket: ProductTicket, _navigation?: Navigation): Promise
   if (operation.startsWith("meeting")) return meetingAction(ticket, _navigation);
   if (operation.startsWith("memory")) return memoryAction(ticket, _navigation);
   if (/^(model|expert|skill|connector|plugin|session)/.test(operation)) return capabilityAction(ticket, _navigation);
+  if (operation.startsWith("device")) return deviceAction(ticket, _navigation);
   return projectAction(ticket);
 }
 

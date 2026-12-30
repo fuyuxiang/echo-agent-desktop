@@ -154,7 +154,7 @@ function WeixinNotice({ notice, open, dismiss }: {
 export function useAssistantActions(scope: string | null, name: string,
   onSaved: (preferences: AssistantPreferences) => void, showToast: (text: string) => void, navigation?: Navigation) {
   const navigationRef = useRef(navigation);
-  navigationRef.current = navigation;
+  navigationRef.current = navigation && { ...navigation, connect: scope ? () => command("bind") : undefined };
   useEffect(() => {
     const listener = listen<string>("assistant://product", ({ payload }) => {
       void import("@/lib/assistant-products").then(({ processTicket }) => processTicket(payload, navigationRef.current))
