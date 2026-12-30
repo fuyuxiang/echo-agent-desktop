@@ -558,7 +558,9 @@ export function ProjectTasks(props: Props) {
     && (!current.remote.assignmentId || current.remote.assigneeId === actor || workspace.snapshot?.role === "admin");
   const canReview = current && !activeRun && (!reviewDocuments || legacyReview)
     && (current.private || !!current.remote && workspace.snapshot?.role === "admin");
-  const canLaunch = current && canManage && !archived(current) && (!current.private || !current.sessionId)
+  const taskFiles = current?.remote?.chatFileInputs;
+  const filesDisabled = !!taskFiles?.length && (!workspace.snapshot?.projectTaskChatFiles || !workspace.snapshot.executionLeases);
+  const canLaunch = current && canManage && !filesDisabled && !archived(current) && (!current.private || !current.sessionId)
     && !["review", "completed", "running", "attention"].includes(state(current)) && !activeRun && !assignedToOther;
   const previewId = deliveryPreview?.task === current?.id ? deliveryPreview?.id : undefined;
   const reviewPanel = reviewDocuments && current && <ProjectReviewDocuments
@@ -609,6 +611,14 @@ export function ProjectTasks(props: Props) {
       </div> : current.remote?.executionBusy && <div className="project-task-note">
         执行权已占用，请等待本轮执行结束后再接手或转交任务。
       </div>}
+      {!!taskFiles?.length && <section>
+        <h4>任务群附件 · {taskFiles.length}</h4>
+        {taskFiles.map(file => <InlineButton key={file.fileId} className="project-task-link" type="button"
+          disabled={!props.onOpenSourceMessage} onClick={() => props.onOpenSourceMessage?.(file.messageId, true)}>
+          <FileText size={15} />{file.name}<ArrowUpRight size={14} />
+        </InlineButton>)}
+        <small>{filesDisabled ? "任务群附件已停用，仅保留历史记录。" : "仅供本任务执行使用。长期复用请另存为项目资料。"}</small>
+      </section>}
       {waiting && trace}
       {current.remote && workspace.snapshot && canChangeTaskInputs(workspace.snapshot, current.remote, actor) &&
         <InlineButton type="button" className="pd-btn" disabled={busy} onClick={() => editInputs(current)}>调整前置任务和资料</InlineButton>}
@@ -661,7 +671,7 @@ export function ProjectTasks(props: Props) {
         }}>{current.remote ? Object.entries(TEAM_TASK_LABELS).map(([value,label]) => <option value={value} key={value} disabled={value === "in_progress" || workspace.snapshot?.role !== "admin" && (value === "accepted" || !!props.sharedConversationEnabled && ["review", "accepted"].includes(current.remote!.status) && ["pending", "blocked"].includes(value))}>{label}</option>) : <><option value="pending">待开始</option>{state(current) === "review" && <option value="review">待验收</option>}<option value="completed">已验收</option></>}</Select></label>}
       </div>
       {canLaunch && <section><h4>交给 Agent</h4>{props.onSelectExecutionWorkspace && (!current.private || !current.sessionId) && <div className="project-task-actions"><span className="project-workspace-hint">执行目录：{props.executionCwd ? displayPath(props.executionCwd) : "自动分配独立任务目录"}</span><InlineButton type="button" className="pd-btn" disabled={busy} onClick={() => void run(props.onSelectExecutionWorkspace!)}>选择执行目录</InlineButton></div>}<div className="project-task-actions"><ModelSelector models={models} modelId={modelOverride ?? current.local?.modelId ?? defaultModelId} onModelChange={setModelOverride} ariaLabel="任务执行模型" menuZIndex="var(--echo-layer-dialog-popover)" /><InlineButton className="pd-btn pd-btn--primary" disabled={busy || waiting || runDisabled || (current.remote ? !onStartTeamWork || current.remote.status === "accepted" : !onRun || !!current.sessionId)} onClick={() => requestStart(current)}>开始执行</InlineButton></div></section>}
-      {props.executionGrant?.(current)}
+      {(!filesDisabled || current.remote?.executionGrant) && props.executionGrant?.(current)}
       {!waiting && trace}
       {current.remote && <section><h4>执行记录与成果</h4>{!workspace.snapshot?.runs?.some(r => r.taskId === current.remote?.id) && <p className="project-collaboration-hint">执行后，进展和报告会显示在这里。</p>}{workspace.snapshot?.runs?.filter(r => r.taskId === current.remote?.id).map((execution, i) => <article className="project-task-run" key={execution.id}><strong>{({ running:"执行中",completed:"本轮已结束",failed:"执行失败",cancelled:"已取消" })[execution.status]}</strong><small>{workspace.snapshot?.members.find(m => m.userId === execution.actorId)?.displayName ?? "原项目成员"} · {new Date(execution.updatedAt).toLocaleString()}</small>{execution.summary && <details open={i === 0}><summary>执行报告</summary><Markdown complete>{execution.summary}</Markdown></details>}{onOpenTeamExecution && writable && execution.actorId === session?.user?.id && (execution.status === "running" || !activeRun && !waiting) && <InlineButton className="pd-btn" disabled={busy} onClick={() => void run(() => onOpenTeamExecution(workspace.snapshot!, execution))}>打开并继续任务</InlineButton>}</article>)}</section>}
       {canManage && (canEdit || state(current) === "completed" && (props.onDecision || props.onScheduleTask)

@@ -423,6 +423,27 @@ it("does not describe a native-bound shared execution as a former private conver
  render(<ProjectTasks mode="detail" selectedTaskId="t" project={p} account="account" sharedId="shared" workspace={ws} models={models} onOpenSession={vi.fn()} onOpenTeamExecution={vi.fn()}/>);
  expect(screen.queryByRole("button",{name:"打开本机原会话"})).toBeNull();expect(screen.getByRole("button",{name:"打开并继续任务"})).toBeInTheDocument();
 });
+it.each([true,false])("任务详情可回到所选附件，停用后仅保留历史 %s",enabled=>{
+ const ws=workspace(), open=vi.fn(), launch=vi.fn();
+ ws.snapshot={...snapshot,executionLeases:true,reviewDocuments:true,projectTaskChatFiles:enabled,tasks:[{
+   id:"r",title:"生成报告",description:"",acceptance:"",status:"pending",revision:1,assigneeId:"a",assigneeName:"本人",
+   updatedAt:100,executor:"echo",assignmentId:"batch",chatFileInputs:[
+     {fileId:"file",messageId:"source",revision:3,name:"报价.txt",size:15,mime:"text/plain"}],
+ }]};
+ render(<ProjectTasks mode="detail" selectedTaskId="shared:r" project={project} account="account" sharedId="shared"
+   workspace={ws} models={models} onOpenSourceMessage={open} onStartTeamWork={launch} executionGrant={()=>"授权入口"}/>);
+ fireEvent.click(screen.getByRole("button",{name:/报价.txt/}));
+ expect(open).toHaveBeenCalledWith("source",true);
+ expect(launch).not.toHaveBeenCalled();
+ if(enabled) {
+   expect(screen.getByRole("button",{name:"开始执行"})).toBeEnabled();
+   expect(screen.getByText("授权入口")).toBeVisible();
+ } else {
+   expect(screen.getByText(/任务群附件已停用/)).toBeVisible();
+   expect(screen.queryByRole("button",{name:"开始执行"})).toBeNull();
+   expect(screen.queryByText("授权入口")).toBeNull();
+ }
+});
 it("opens a restored organization session only from its authorized execution", async () => {
  const originShared = { account: "account", projectId: "shared", taskId: "r" };
  const p = { ...project, conversations: [{ title: "还原执行", sessionId: "restored", createdAt: "2026-01-01", originShared }] };
