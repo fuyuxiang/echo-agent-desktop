@@ -412,3 +412,45 @@ projectContract("confines search keywords and expert review to their separate au
     unmount();
   }, {projectEchoAnalysis:true, chatModel:"test", chatBaseUrl:"https://test.invalid/v1", chatKey:"test-key",
     projectSearchUrl:"https://public.invalid/search"});
+
+projectContract("keeps execution files separate from chat analysis and rechecks withdrawal after a single download",
+  async ({ id, app, base, request, users, read }) => {
+    const { teamProjectRequest, projectCollaborationCapabilities } = await import("../src/lib/team-project-client");
+    const { confirmTaskChatFiles, assertTaskChatFiles, taskChatFileRefs } = await import("../src/lib/project-task-inputs");
+    const { sharedChatMessage } = await import("../src/lib/project-conversation");
+    expect((await projectCollaborationCapabilities()).projectTaskChatFiles).toBe(true);
+    const files = ["PRIVATE_OTHER","APPROVED_TASK_FILE"].map(text =>
+      ({name:"输入.txt",mime:"text/plain",base64:Buffer.from(text).toString("base64")}));
+    const message = sharedChatMessage(await teamProjectRequest("sendConversationMessage",id,{
+      clientRequestId:randomUUID(),text:"准备报告",files,mentionIds:[],
+    }));
+    const actor = users.owner.id;
+    const selected = new Set([message.files[1].id]);
+    const chatFileInputs = await confirmTaskChatFiles(id,actor,message,selected);
+    expect(chatFileInputs).toEqual([{messageId:message.id,revision:message.revision,fileId:message.files[1].id}]);
+    const body = {clientRequestId:randomUUID(),mode:"single",sources:[{id:message.id,revision:message.revision}],
+      tasks:[{id:"report",title:"准备报告",executor:"echo",sourceMessageIds:[message.id],assigneeId:actor,chatFileInputs}]};
+    expect((await read()).tasks).toHaveLength(0);
+    const assignment = await teamProjectRequest("createAssignments",id,body);
+    const again = await teamProjectRequest("createAssignments",id,body);
+    expect(again.tasks).toEqual(assignment.tasks);
+    const tasks = (await read()).tasks;
+    expect(tasks).toHaveLength(1);
+    const task = tasks[0];
+    assertTaskChatFiles(chatFileInputs,task.chatFileInputs);
+    const sessionId = randomUUID();
+    await teamProjectRequest("claimTask",id,{sessionId,expectedRevision:task.revision,chatFileInputs:taskChatFileRefs(task)},task.id);
+    const download = fileId => app.inject({method:"POST", url:base+"/tasks/"+task.id+"/chat-files/"+fileId,
+      headers:{authorization:users.owner.authorization},payload:{sessionId,expectedRevision:task.revision+1,
+        messageId:message.id,revision:message.revision}});
+    expect((await download(message.files[0].id)).statusCode).toBe(409);
+    const file = await download(message.files[1].id);
+    expect(file.rawPayload.toString()).toBe("APPROVED_TASK_FILE");
+    expect((await download(message.files[1].id)).statusCode).toBe(409);
+    await request("DELETE",base+"/conversation/"+message.id+"?expectedRevision="+message.revision);
+    await expect(confirmTaskChatFiles(id,actor,message,selected)).rejects.toThrow(/来源/);
+    const result = await app.inject({method:"POST",url:base+"/runs",headers:{authorization:users.owner.authorization},
+      payload:{taskId:task.id,sessionId,runId:randomUUID(),status:"running"}});
+    expect(result.statusCode).toBeGreaterThanOrEqual(400);
+    expect(await read()).toMatchObject({runs:[],assets:[]});
+  });
