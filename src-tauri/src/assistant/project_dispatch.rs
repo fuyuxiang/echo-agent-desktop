@@ -148,6 +148,9 @@ pub(super) fn workspace(
             commands::agent_prepare_task_workspace(app.clone(), uuid::Uuid::now_v7().to_string())?
         }
     };
+    if let Some(project) = project {
+        projects::check_task_workspace(&project.local_id, std::path::Path::new(&cwd))?;
+    }
     if let Some(project) = project.filter(|item| item.team.is_none()) {
         if let Some(experts) = project.row.get("experts").filter(|value| !value.is_null()) {
             let refs =

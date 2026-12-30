@@ -3251,11 +3251,19 @@ pub(crate) fn project_binding(session: &str) -> Result<Option<ProjectSessionBind
     if uuid::Uuid::parse_str(session).is_err() {
         return Ok(None);
     }
-    let path = project_binding_path(session)?;
-    if !path.exists() {
-        return Ok(None);
-    }
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    read_project_binding(&project_binding_path(session)?)
+}
+
+fn read_project_binding(path: &Path) -> Result<Option<ProjectSessionBinding>, String> {
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut bytes = Vec::new();
+    file.take(4097)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
     if bytes.len() > 4096 {
         return Err("项目会话绑定过大".into());
     }
@@ -3263,6 +3271,45 @@ pub(crate) fn project_binding(session: &str) -> Result<Option<ProjectSessionBind
         .map(Some)
         .map_err(|e| e.to_string())
 }
+
+pub(crate) fn bound_project_sessions(
+    metadata: &crate::meta::EchoAgentState,
+) -> Result<Vec<(ProjectSessionBinding, &Path)>, String> {
+    bound_project_sessions_in(
+        &crate::paths::echo_agent_home_dir().join("project-sessions"),
+        metadata,
+    )
+}
+
+fn bound_project_sessions_in<'a>(
+    directory: &Path,
+    metadata: &'a crate::meta::EchoAgentState,
+) -> Result<Vec<(ProjectSessionBinding, &'a Path)>, String> {
+    let entries = match std::fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut rows = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        let Some(session) = path
+            .file_name()
+            .and_then(|v| v.to_str())
+            .and_then(|v| v.strip_suffix(".json"))
+        else {
+            continue;
+        };
+        let Some(cwd) = metadata.session_workspaces.get(session) else {
+            continue;
+        };
+        if let Some(binding) = read_project_binding(&path)? {
+            rows.push((binding, Path::new(cwd)));
+        }
+    }
+    Ok(rows)
+}
+
 pub(crate) async fn authorize_project(
     app: &AppHandle,
     project_id: &str,
@@ -3300,6 +3347,21 @@ pub(crate) fn copy_project_binding(source: &str, target: &str) -> Result<(), Str
     }
     Ok(())
 }
+// A remote-only or ambiguous project must be checked against every local root.
+pub(crate) fn team_workspace_owner<'a>(
+    projects: &'a [Value],
+    binding: &ProjectSessionBinding,
+) -> &'a str {
+    let mut matches = projects.iter().filter(|project| {
+        crate::projects::maps_team_project(project, &binding.account_id, &binding.project_id)
+    });
+    let first = matches.next().and_then(|p| p["id"].as_str());
+    if matches.next().is_some() {
+        return "";
+    }
+    first.unwrap_or_default()
+}
+
 #[tauri::command]
 pub async fn org_bind_project_session(
     app: AppHandle,
@@ -3317,12 +3379,15 @@ pub async fn org_bind_project_session(
         uuid::Uuid::parse_str(task).map_err(|_| "工作项 ID 无效")?;
     }
     binding.task_id = task_id;
-    if let Some(old) = project_binding(&session_id)? {
-        if old.project_id != binding.project_id || old.account_id != binding.account_id {
-            return Err("已有项目会话不能重新绑定其他项目".into());
+    let cwd = state.session_workspace(&session_id)?;
+    crate::projects::with_team_workspace(&binding, &cwd, || {
+        if let Some(old) = project_binding(&session_id)? {
+            if old.project_id != binding.project_id || old.account_id != binding.account_id {
+                return Err("已有项目会话不能重新绑定其他项目".into());
+            }
         }
-    }
-    save_project_binding(&session_id, &binding)
+        save_project_binding(&session_id, &binding)
+    })
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -4013,6 +4078,10 @@ pub(crate) async fn project_session_context(
         return Ok(None);
     };
     require_shared_project_prompt(question)?;
+    let cwd = app
+        .state::<crate::harness::state::HarnessState>()
+        .session_workspace(session)?;
+    crate::projects::check_team_workspace(&binding, &cwd)?;
     use echo_agent_runtime::session::helpers::host_prompt_context::MAX_CONTEXT_BYTES;
     // The group owns the task. Its individual agent sessions deliberately
     // have no delivery binding, but must all see the same frozen references.
@@ -7746,6 +7815,59 @@ mod tests {
         let signature = "kqAJqfDUyrhyDoILX2QlQKKye1QWUD-Ps3YiI-vbadoIWsHkPhWZbkWPNhPQ8R2MOHsurrQwKu6wDSkWErsMAA";
         verify_signed_payload(&key, "r", signature, "fixture").unwrap();
         assert!(verify_signed_payload(&key, "s", signature, "fixture").is_err());
+    }
+
+    #[test]
+    fn project_workspace_reads_only_tracked_remote_session_bindings() {
+        let home = tempfile::tempdir().unwrap();
+        let directory = home.path().join("project-sessions");
+        let mut metadata = crate::meta::EchoAgentState::default();
+        assert!(bound_project_sessions_in(&directory, &metadata)
+            .unwrap()
+            .is_empty());
+        std::fs::create_dir(&directory).unwrap();
+        let session = Uuid::new_v4().to_string();
+        let untracked = Uuid::new_v4().to_string();
+        let file = directory.join(format!("{session}.json"));
+        let binding = ProjectSessionBinding {
+            account_id: "owner".into(),
+            project_id: "remote".into(),
+            task_id: Some("work".into()),
+        };
+        std::fs::write(&file, serde_json::to_vec(&binding).unwrap()).unwrap();
+        std::fs::write(directory.join(format!("{untracked}.json")), b"invalid").unwrap();
+        let cwd = home.path().join("work");
+        metadata
+            .session_workspaces
+            .insert(session, cwd.to_string_lossy().into_owned());
+        let rows = bound_project_sessions_in(&directory, &metadata).unwrap();
+        assert_eq!(rows, vec![(binding, cwd.as_path())]);
+        std::fs::write(file, vec![0; 4097]).unwrap();
+        assert!(bound_project_sessions_in(&directory, &metadata).is_err());
+    }
+
+    #[test]
+    fn project_workspace_exempts_only_one_active_mapping_for_the_bound_account() {
+        let binding = ProjectSessionBinding {
+            account_id: "a".into(),
+            project_id: "team".into(),
+            task_id: None,
+        };
+        let mapped = json!({"id":"local","sharedProjects":{"a":"team"}});
+        let foreign = json!({"id":"other","sharedProjects":{"b":"team"}});
+        let deleted =
+            json!({"id":"old","sharedProjects":{"a":"team"},"deletedSharedProjects":{"a":"team"}});
+        assert_eq!(
+            team_workspace_owner(&[foreign.clone(), deleted.clone()], &binding),
+            ""
+        );
+        assert_eq!(
+            team_workspace_owner(&[foreign, deleted, mapped.clone()], &binding),
+            "local"
+        );
+        let duplicate = json!({"id":"second","sharedProjects":{"a":"team"}});
+        assert_eq!(team_workspace_owner(&[mapped, duplicate], &binding), "");
+        assert_eq!(team_workspace_owner(&[], &binding), "");
     }
 
     #[test]

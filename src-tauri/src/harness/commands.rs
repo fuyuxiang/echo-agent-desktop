@@ -1274,13 +1274,14 @@ pub(crate) async fn agent_new_session_with_reservation(
 ) -> Result<String, String> {
     crate::harness::policy::require_feature("sessions")?;
     crate::org::enforce_skill_lease();
-    if let Some(project_id) = project_id.as_deref() {
-        crate::projects::require_local_project(project_id)?;
-    }
     let cwd = {
         let filesystem = app.state::<crate::shell_fs::FilesystemAccess>();
         authorized_session_cwd(&filesystem, &cwd)?
     };
+    if let Some(project_id) = project_id.as_deref() {
+        crate::projects::validate_project_id(project_id)?;
+        crate::projects::check_task_workspace(project_id, Path::new(&cwd))?;
+    }
     let (profile, model_id) = if let Some(expert) = &expert {
         crate::agents_store::require_expert_snapshot(
             Path::new(&cwd),
@@ -1417,7 +1418,14 @@ async fn request_new_session(
     if let Some(result_tx) = result_tx {
         let creation_id = creation.id;
         let session_id = creation_id.to_string();
-        if let Err(error) = prepare_created_session(&session_id, key, definition) {
+        let prepare = || prepare_created_session(&session_id, key, definition);
+        let result = match key.project_id.as_deref() {
+            Some(project) => {
+                crate::projects::with_task_workspace(project, Path::new(&key.cwd), prepare)
+            }
+            None => prepare(),
+        };
+        if let Err(error) = result {
             state.session_creations.finish(key, creation_id);
             return Err(error);
         }
@@ -2187,6 +2195,11 @@ async fn agent_send_impl(
     }
     let workspace = trusted_existing_session_cwd(&state, &filesystem, &session_id, None)?;
     let assistant_workspace = crate::assistant::is_workspace(&workspace);
+    if !assistant_workspace {
+        if let Some(project) = crate::projects::session_project_id(&session_id)? {
+            crate::projects::check_task_workspace(&project, &workspace)?;
+        }
+    }
     let prompt_mode = mode.as_deref().or(assistant_workspace.then_some("agent"));
     let assistant_lock = assistant_workspace.then(|| crate::assistant::turn_lock(&session_id));
     let _assistant_turn = assistant_lock
