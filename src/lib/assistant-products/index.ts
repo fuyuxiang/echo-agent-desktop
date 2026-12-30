@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { check, digest, type Navigation, type Outcome, type Plan, type ProductTicket } from "./common";
 import { projectAction } from "./projects";
 import { automationAction } from "./automations";
+import { libraryAction } from "./library";
 import catalog from "./catalog.json";
 
 export type { Navigation, ProductTicket } from "./common";
@@ -9,6 +10,7 @@ async function prepare(ticket: ProductTicket, _navigation?: Navigation): Promise
   const { operation } = ticket.request;
   check(Object.hasOwnProperty.call(catalog, operation), "未登记的产品操作。");
   if (operation.includes("Automation") || operation === "weeklyReport") return automationAction(ticket, _navigation);
+  if (operation.startsWith("library") || ["personalKnowledge","reindexKnowledge","projectImport","projectRead","projectExport"].includes(operation)) return libraryAction(ticket, _navigation);
   return projectAction(ticket);
 }
 

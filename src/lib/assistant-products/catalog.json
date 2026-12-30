@@ -27,5 +27,21 @@
   "runAutomation": "立即启动计划 target",
   "deleteAutomation": "删除计划 target",
   "stopAutomation": "停止运行记录 target",
-  "resultAutomation": "查询运行记录 target 的状态和输出，微信仅回报实际运行状态"
+  "resultAutomation": "查询运行记录 target 的状态和输出，微信仅回报实际运行状态",
+  "personalKnowledge": "按 text 搜索已授权的本机个人知识",
+  "reindexKnowledge": "重新建立个人知识索引",
+  "libraryScopes": "查看当前组织授权的知识范围",
+  "libraryDocuments": "按 scopeId 列出资料，可选 text 搜索与 value 页码",
+  "libraryRead": "按 scopeId 读取文档 target，可传查询时相同 text 和 value 页码",
+  "libraryCompare": "在同一 scopeId 对照 target 和 resourceId 两个文档版本",
+  "libraryPublish": "将 scopeId 的个人文档 target 发布到目标范围 resourceId",
+  "libraryArchive": "从 scopeId 归档本人文档 target",
+  "libraryExport": "把 scopeId 的文档 target 导出到桌面所选位置",
+  "libraryUpload": "从桌面选择文件提交到 scopeId",
+  "libraryVersion": "从桌面选新版本替换 scopeId 的文档 target",
+  "librarySubmissions": "查询本人资料提交记录，可选 value 页码",
+  "libraryWithdraw": "撤回本人提交 target，可选 value 页码",
+  "projectImport": "从桌面选文件添加到项目资料，可指定团队资料 target 作为被更新的版本",
+  "projectRead": "只读指定项目登记的资料 target，受格式和解析状态限制",
+  "projectExport": "导出团队项目文档 target 到本机"
 }

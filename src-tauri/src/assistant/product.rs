@@ -25,6 +25,7 @@ pub(super) fn tool() -> Value {
         "target",
         "resourceId",
         "memberId",
+        "scopeId",
         "name",
         "text",
         "value",
@@ -47,9 +48,8 @@ fn parse(args: &Value) -> Result<(), String> {
     }
     for (key, raw) in args.as_object().ok_or("操作参数无效")? {
         let max = match key.as_str() {
-            "operation" | "projectId" | "target" | "resourceId" | "memberId" | "time" | "day" => {
-                256
-            }
+            "operation" | "scopeId" | "projectId" | "target" | "resourceId" | "memberId"
+            | "time" | "day" => 256,
             "name" | "value" => 240,
             "text" => 1500,
             _ => return Err("不支持的操作参数".into()),
@@ -260,6 +260,13 @@ pub(super) async fn call(
         .get(session)
         .and_then(|live| live.account_generations.get(&prompt).copied())
         .ok_or("助理账号范围未就绪")?;
+    if args["operation"]
+        .as_str()
+        .is_some_and(|name| name.starts_with("library"))
+    {
+        let account = crate::org::knowledge_result_account_id(generation).await?;
+        remember_library_account(session, &account)?;
+    }
     let mut op = Operation {
         request: args.clone(),
         generation,

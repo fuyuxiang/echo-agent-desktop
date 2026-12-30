@@ -7,6 +7,7 @@ export interface Request {
   target?: string;
   resourceId?: string;
   memberId?: string;
+  scopeId?: string;
   name?: string;
   text?: string;
   value?: string;

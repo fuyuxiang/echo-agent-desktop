@@ -214,6 +214,8 @@ struct Conversation {
     shared_project_sources: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     catalog_sources: Vec<crate::org::ProjectSessionBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    library_account: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -707,6 +709,7 @@ pub(crate) async fn open(app: &AppHandle) -> Result<SessionSummary, String> {
                 session_id: None,
                 shared_project_sources: Vec::new(),
                 catalog_sources: Vec::new(),
+                library_account: None,
             });
             Ok(())
         })?;
@@ -829,6 +832,12 @@ pub(crate) async fn legacy_prompt_context(
     audience: Option<&str>,
 ) -> Result<Option<String>, String> {
     let sources = accessible_legacy_conversations(app, session_id, audience).await?;
+    for account in sources
+        .iter()
+        .filter_map(|source| source.library_account.as_deref())
+    {
+        remember_library_account(session_id, account)?;
+    }
     let task_sources = sources
         .iter()
         .flat_map(|entry| entry.shared_project_sources.iter());
@@ -4919,7 +4928,36 @@ async fn conversation_scope_current(app: &AppHandle, scope: &Conversation) -> Re
     Ok(history_access_current(app, scope).await)
 }
 
+fn remember_library_account(session: &str, account: &str) -> Result<(), String> {
+    update(|store| {
+        let scope = store
+            .conversations
+            .iter_mut()
+            .find(|entry| entry.session_id.as_deref() == Some(session) && entry.audience == "local")
+            .ok_or("助理会话已变化")?;
+        if scope
+            .library_account
+            .as_deref()
+            .is_some_and(|id| id != account)
+        {
+            return Err("知识库所属账号已变化".into());
+        }
+        scope.library_account = Some(account.into());
+        Ok(())
+    })
+}
+
 async fn history_access_current(app: &AppHandle, scope: &Conversation) -> bool {
+    if let Some(account) = &scope.library_account {
+        if crate::org::knowledge_result_account_id(crate::org::knowledge_account_generation())
+            .await
+            .as_ref()
+            .ok()
+            != Some(account)
+        {
+            return false;
+        }
+    }
     for source in &scope.shared_project_sources {
         if !crate::org::assistant_project_source_access(app, source)
             .await
@@ -5590,6 +5628,7 @@ mod tests {
             session_id: None,
             shared_project_sources: vec![],
             catalog_sources: vec![],
+            library_account: None,
         };
         assert!(!matches_tool_scope(&scope, "task", cwd, None));
         assert!(matches_tool_scope(&scope, "echo", cwd, Some("echo")));
