@@ -4125,6 +4125,7 @@ pub async fn org_list_documents(
     query: Option<String>,
     page: Option<u32>,
     size: Option<u32>,
+    expected_generation: Option<u64>,
 ) -> Result<Value, String> {
     if let Some(scope_id) = scope_id.as_deref() {
         validate_resource_id(scope_id, "organization scope id")?;
@@ -4149,7 +4150,16 @@ pub async fn org_list_documents(
         path.path(),
         path.query().map(|q| format!("?{q}")).unwrap_or_default()
     );
-    authenticated_json(&state.inner, Method::GET, &request_path, None).await
+    let context = optional_account_context(&state.inner, expected_generation).await?;
+    authenticated_json_with_expected_context(
+        &state.inner,
+        Method::GET,
+        &request_path,
+        None,
+        context.as_ref(),
+    )
+    .await
+    .map(|reply| reply.0)
 }
 
 fn library_query_path(
@@ -4315,22 +4325,34 @@ pub async fn org_document_submissions_mine_page(
     state: State<'_, OrgState>,
     page: Option<u32>,
     size: Option<u32>,
+    expected_generation: Option<u64>,
 ) -> Result<Value, String> {
     let path = format!(
         "/api/v1/document-submissions/mine/page?page={}&size={}",
         page.unwrap_or(1).max(1),
         size.unwrap_or(20).clamp(1, 100)
     );
-    authenticated_json(&state.inner, Method::GET, &path, None).await
+    let context = optional_account_context(&state.inner, expected_generation).await?;
+    authenticated_json_with_expected_context(
+        &state.inner,
+        Method::GET,
+        &path,
+        None,
+        context.as_ref(),
+    )
+    .await
+    .map(|reply| reply.0)
 }
 
 #[tauri::command]
 pub async fn org_remove_own_submission(
     state: State<'_, OrgState>,
     submission_id: String,
+    expected_generation: Option<u64>,
 ) -> Result<Value, String> {
     validate_resource_id(&submission_id, "organization submission id")?;
-    authenticated_json(
+    let context = optional_account_context(&state.inner, expected_generation).await?;
+    authenticated_json_with_expected_context(
         &state.inner,
         Method::DELETE,
         &format!(
@@ -4338,8 +4360,10 @@ pub async fn org_remove_own_submission(
             urlencoding::encode(&submission_id)
         ),
         None,
+        context.as_ref(),
     )
     .await
+    .map(|reply| reply.0)
 }
 
 #[tauri::command]
@@ -4674,15 +4698,19 @@ fn scan_document_folder(root: std::path::PathBuf) -> Result<Value, String> {
 pub async fn org_archive_document(
     state: State<'_, OrgState>,
     doc_id: String,
+    expected_generation: Option<u64>,
 ) -> Result<Value, String> {
     validate_resource_id(&doc_id, "organization document id")?;
-    authenticated_json(
+    let context = optional_account_context(&state.inner, expected_generation).await?;
+    authenticated_json_with_expected_context(
         &state.inner,
         Method::DELETE,
         &format!("/api/v1/docs/{}", urlencoding::encode(&doc_id)),
         None,
+        context.as_ref(),
     )
     .await
+    .map(|reply| reply.0)
 }
 
 #[tauri::command]
@@ -4728,16 +4756,20 @@ pub async fn org_publish_document(
     state: State<'_, OrgState>,
     doc_id: String,
     target_scope_id: String,
+    expected_generation: Option<u64>,
 ) -> Result<Value, String> {
     validate_resource_id(&doc_id, "organization document id")?;
     validate_resource_id(&target_scope_id, "organization target scope id")?;
-    authenticated_json(
+    let context = optional_account_context(&state.inner, expected_generation).await?;
+    authenticated_json_with_expected_context(
         &state.inner,
         Method::POST,
         &format!("/api/v1/docs/{}/publish", urlencoding::encode(&doc_id)),
         Some(json!({ "targetScopeId": target_scope_id })),
+        context.as_ref(),
     )
     .await
+    .map(|reply| reply.0)
 }
 
 #[derive(Clone)]
