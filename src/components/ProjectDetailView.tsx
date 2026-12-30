@@ -211,7 +211,7 @@ export function ProjectDetailView({
   const [groupExpanded, setGroupExpanded] = useState(false);
   const [resourceExpanded, setResourceExpanded] = useState(false);
   const panelsFor = (tab: ProjectTab, taskId?: string): ProjectPanel[] => {
-    if (tab === "task" && taskId && !sharedId) return [{ type: "task", id: taskId }];
+    if (tab === "task" && taskId) return [{ type: "task", id: taskId }];
     if (tab === "activity" && sharedId) return [{ type: "activity" }];
     return tab === "asset" ? [{ type: "materials" }] : [];
   };
@@ -225,7 +225,7 @@ export function ProjectDetailView({
   const selectedTaskId = panel?.type === "task" ? panel.id : undefined;
   const tab: ProjectTab = panel?.type === "materials" ? "asset" : panel?.type === "activity" ? "activity"
     : groupOpen ? "conversation" : "overview";
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(initialTab === "settings");
   const [focusDirectory, setFocusDirectory] = useState(false);
   const [workspaceDialog, setWorkspaceDialog] = useState<string>();
   const [remindersOpen, setRemindersOpen] = useState(false);
@@ -241,6 +241,8 @@ export function ProjectDetailView({
   const closeGroupDialogs = () => setPanels(panels.slice(0, panelDepth));
   const changeView = (next: ProjectTab, taskId?: string) => {
     setPanels(panelsFor(next, taskId));
+    if (next === "settings") setSettingsOpen(true);
+    if (next === "schedule") { setScheduleSeed(undefined); setAutomationsOpen(true); }
     setTeamDraftScope(undefined);
     setGroupOpen(next === "conversation");
     setGroupExpanded(false);
@@ -263,7 +265,7 @@ export function ProjectDetailView({
   const [localDiscussion, setLocalDiscussion] = useState(false);
   const [focusMessage, setFocusMessage] = useState<string>();
   const [sourceRequest, setSourceRequest] = useState<{ id: string; scope: string }>();
-  const [automationsOpen, setAutomationsOpen] = useState(false);
+  const [automationsOpen, setAutomationsOpen] = useState(initialTab === "schedule");
   const [questionsOpen, setQuestionsOpen] = useState(false);
   const [localFocus, setLocalFocus] = useState(0);
   const organizationBoundary = useOrgSessionStore(state => state.boundaryRevision);

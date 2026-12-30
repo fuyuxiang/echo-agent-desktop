@@ -38,9 +38,10 @@ export interface ProjectConversation {
   pendingProjectContext?: boolean;
 }
 
-export type ProjectTab = "conversation" | "overview" | "activity" | "task" | "asset";
+export type ProjectTab = "conversation" | "overview" | "activity" | "task" | "asset" | "settings" | "schedule";
 export type ProjectPanelRequest = { kind: "create" }
   | { kind: "task"; projectId: string; taskId: string }
+  | { kind: "shared-task"; sharedProjectId: string; taskId: string; boundary: number }
   | { kind: "rename" | "remove"; projectId: string }
   | { kind: "delete-shared"; sharedProjectId: string; boundary: number; returnFocus: HTMLButtonElement | null };
 export const canonicalProjectTab = (tab?: ProjectTab): ProjectTab => tab ?? "overview";
