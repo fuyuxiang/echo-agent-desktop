@@ -54,5 +54,13 @@
   "meetingMinutes": "核对接收方后生成会议 target 的纪要",
   "meetingExport": "导出会议 target，value 为 minutes/minutes_docx/minutes_pdf/audio/transcript/srt",
   "meetingRename": "修改会议 target 的名称 name",
-  "meetingDelete": "永久删除会议 target 的记录和音频"
+  "meetingDelete": "永久删除会议 target 的记录和音频",
+  "memoryRecords": "查本人全局记忆的内容、来源、更新时间及修订",
+  "memoryCorrect": "更正本人的全局记忆 target，text 新内容",
+  "memoryForget": "遗忘个人记忆 target",
+  "memoryConfig": "查询个人记忆是否自动提取、写入和召回",
+  "memoryEnabled": "开启或关闭个人记忆，value 为 on/off",
+  "memoryProjectExperts": "查 projectId 的讨论专家",
+  "memoryClearExpert": "清空 projectId 下专家 target 的项目记忆",
+  "memoryExpertMode": "调整 projectId 下专家 target，value 为 mention/proactive/paused"
 }

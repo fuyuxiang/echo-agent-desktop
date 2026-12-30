@@ -4,6 +4,7 @@ import { projectAction } from "./projects";
 import { automationAction } from "./automations";
 import { libraryAction } from "./library";
 import { meetingAction } from "./meetings";
+import { memoryAction } from "./memory";
 import catalog from "./catalog.json";
 
 export type { Navigation, ProductTicket } from "./common";
@@ -13,6 +14,7 @@ async function prepare(ticket: ProductTicket, _navigation?: Navigation): Promise
   if (operation.includes("Automation") || operation === "weeklyReport") return automationAction(ticket, _navigation);
   if (operation.startsWith("library") || ["personalKnowledge","reindexKnowledge","projectImport","projectRead","projectExport"].includes(operation)) return libraryAction(ticket, _navigation);
   if (operation.startsWith("meeting")) return meetingAction(ticket, _navigation);
+  if (operation.startsWith("memory")) return memoryAction(ticket, _navigation);
   return projectAction(ticket);
 }
 
