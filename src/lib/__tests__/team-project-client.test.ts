@@ -37,6 +37,19 @@ it("falls back to a working original project API when an old router treats capab
  await expect(projectCollaborationCapabilities()).resolves.toEqual({version:1,memberSearch:false,memberRoles:false,idempotentCreate:false});
  expect(invoke).toHaveBeenLastCalledWith("org_project_request",expect.objectContaining({action:"list",expectedGeneration:7}));
 });
+it("only accepts explicit Echo capabilities and known image processing modes", async () => {
+ const basic = {version: 6, memberSearch: false, memberRoles: false, idempotentCreate: false};
+ const enabled = { ...basic, projectEchoAnalysis: true, projectEchoDocuments: true, projectEchoVision: "ocr", projectEchoRevision: 42 };
+ vi.mocked(invoke).mockResolvedValueOnce(enabled).mockResolvedValueOnce({
+   ...basic, projectEchoAnalysis: "true", projectEchoDocuments: 1, projectEchoVision: "unknown",
+ });
+ await expect(projectCollaborationCapabilities()).resolves.toEqual(enabled);
+ await expect(projectCollaborationCapabilities()).resolves.toEqual(basic);
+});
+it.each([undefined, "1", 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])("does not accept an invalid Echo revision %s", async projectEchoRevision => {
+ vi.mocked(invoke).mockResolvedValueOnce({ version:6, projectEchoAnalysis:true, projectEchoRevision });
+ expect(await projectCollaborationCapabilities()).not.toHaveProperty("projectEchoRevision");
+});
 it("reports an unsupported service in user terms and never attempts a write during capability detection", async () => {
  vi.mocked(invoke).mockRejectedValueOnce(new Error("接口不存在")).mockRejectedValueOnce(new Error("接口不存在"));
  await expect(projectCollaborationCapabilities()).rejects.toThrow("个人项目仍可正常使用");

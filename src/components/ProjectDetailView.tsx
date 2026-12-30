@@ -21,7 +21,7 @@ import { useProjectWorkspace, type CheckedProjectSnapshot } from "@/lib/use-proj
 import { useSharedProjectCatalog, useSharedProjectId, projectSharingAccount } from "@/lib/project-sharing";
 import { useOrgSessionStore } from "@/stores/org-session-store";
 import { isPrivateMemoryLookup, privateMemoryInSharedProject } from "@/lib/private-memory-lookup";
-import { canEditTeamProject, captureTeamProjectOperation, projectRoleUnavailable, projectCollaborationCapabilities, PROJECT_DELETED_MESSAGE, teamProjectRequest, type TeamProjectSnapshot, type StartTeamWork, type OpenTeamExecution } from "@/lib/team-project-client";
+import { canEditTeamProject, captureTeamProjectOperation, projectRoleUnavailable, projectCollaborationCapabilities, PROJECT_DELETED_MESSAGE, teamProjectRequest, type TeamProjectSnapshot, type StartTeamWork, type OpenTeamExecution, type ProjectEchoCapabilities } from "@/lib/team-project-client";
 import { findModelDisplayName } from "@/lib/model-presentation";
 import { isConfiguredModelId, resolveConfiguredModelId } from "@/lib/model-selection";
 import { InlineButton, Button, IconButton } from "./Button";
@@ -472,7 +472,7 @@ export function ProjectDetailView({
   } catch { /* A malformed cached attachment list does not change the text draft. */ }
   const useChatTab = groupOpen;
   const settingsProjectId = sharedId;
-  const [conversationSupport, setConversationSupport] = useState<{ scope: string; supported?: boolean; files?: boolean; settings?: boolean; unread?: boolean; automaticMemory?: boolean; error?: string }>();
+  const [conversationSupport, setConversationSupport] = useState<{ scope: string; supported?: boolean; files?: boolean; echo?: ProjectEchoCapabilities; settings?: boolean; unread?: boolean; automaticMemory?: boolean; error?: string }>();
   const [sharedSettingsOpen, setSharedSettingsOpen] = useState<string>();
   const [supportAttempt, setSupportAttempt] = useState(0);
   const sharedSnapshotAvailable = Boolean(workspace.snapshot);
@@ -484,7 +484,7 @@ export function ProjectDetailView({
     void projectCollaborationCapabilities(identity).then(caps => {
       if (!current) return;
       identity.assertCurrent();
-      setConversationSupport({ scope: sharedChatScope, supported: caps.projectConversation === true, files: caps.projectChatFiles === true, settings: caps.projectConversationSettings === true, unread: caps.projectUnread === true, automaticMemory: caps.automaticProjectMemory === true });
+      setConversationSupport({ scope: sharedChatScope, supported: caps.projectConversation === true, files: caps.projectChatFiles === true, echo: caps, settings: caps.projectConversationSettings === true, unread: caps.projectUnread === true, automaticMemory: caps.automaticProjectMemory === true });
     }).catch(error => {
       if (current) setConversationSupport({ scope: sharedChatScope, error: String(error).replace(/^Error:\s*/, "") });
     });
@@ -548,6 +548,7 @@ export function ProjectDetailView({
     if (previous.draft && previous.draft.text === draft.text && previous.draft.collaborate === draft.collaborate
       && JSON.stringify(previous.draft.mentionIds) === JSON.stringify(draft.mentionIds) && previous.draft.replyTo === draft.replyTo
       && JSON.stringify(previous.draft.pendingFileIds) === JSON.stringify(draft.pendingFileIds)
+      && JSON.stringify(previous.draft.echoRequest) === JSON.stringify(draft.echoRequest)
       && JSON.stringify(previous.draft.attachmentIds) === JSON.stringify(draft.attachmentIds) && JSON.stringify(previous.draft.references) === JSON.stringify(draft.references) && previous.composition === composition) {
       draft = previous.draft;
     }
@@ -674,6 +675,8 @@ export function ProjectDetailView({
     if (!draft) return assignment.extract(messages);
     const sent = await sendChat({ ...draft, mentionIds: draft.mentionIds.filter(id => chatSharedId && chatHumans.some(m => m.id === id)) }, true);
     if (scopeAtRender.current !== chatScope || !mounted.current) return;
+    // A quoted attachment analysis can be chosen on its own, never bundled with the command or other messages.
+    if (messages.length === 1 && messages[0].attachmentAnalysis && draft.replyTo === messages[0].id) return assignment.extract(messages);
     return sent?.id ? assignment.extract([...messages, sent]) : assignment.extract(messages, draft);
   };
   const mentionMember = (member: ProjectChatAuthor, text?: string) => {
@@ -1095,6 +1098,8 @@ export function ProjectDetailView({
     {conversationEnabled && !!missed.length && <InlineButton className="pd-btn pd-btn--ghost project-unread-jump" onClick={() => openChatSource(missed[0].id)}>
       从上次已读位置继续 · 已加载 {missed.length} 条新消息</InlineButton>}
     {conversationEnabled && <ProjectConversation key={chatScope} scopeKey={chatScope} sharedProjectId={chatSharedId} chatFilesEnabled={capability?.files} messages={chatMessages} members={chatMembers} memberDetails={memberDetails} currentUserId={chatSharedId ? actorId : "self"}
+      echoCapabilities={chatSharedId ? capability?.echo : undefined}
+      onRefreshEchoCapabilities={chatSharedId ? () => setSupportAttempt(attempt => attempt + 1) : undefined}
       visibilityLabel={chatSharedId ? "消息对项目成员可见" : "消息仅自己可见"} canSend={canSendChat} draft={chatDraft}
       composition={readProjectChatComposition(composition, chatDraft)}
       onCompositionChange={value => useSessionsStore.getState().setDraft(compositionKey, value.text || value.replyTo || value.taskIds?.length ? JSON.stringify(value) : "")}

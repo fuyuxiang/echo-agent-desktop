@@ -84,8 +84,14 @@ Echo 运行且联网时，客户端根据项目修订、当天日期和订阅变
 
 - 组织服务运行迁移 `033_project_chat_files.sql` 并声明 `projectChatFiles` 后，项目群支持粘贴、拖入或选择图片和文件。旧服务仍可发送文字和已有的项目资料。
 - 发送前，群附件只暂存在当前登录会话的内存中，按项目隔离。收起群聊会保留附件，退出账号、切换组织或重启后清除。每条消息新上传的文件合计最多 5 MiB，连同引用的项目资料最多 10 个。
+- 新版服务扫描所有群 Office 文件时限制解压后最多 32 MiB、2,000 个压缩包条目。仅分享和旧客户端上传也遵循这个限制。
 - 发送时文件随消息一并保存。重试同一请求不会重复发布。查看和下载时，服务端重新核对成员身份与原消息可见性，撤回消息时删除关联文件。
-- 群附件供项目成员查看，不会自动加入项目资料，也不会用作 Echo 或专家的输入。若需交给 AI 处理，使用「添加项目资料」引用已共享的文档。
+- 默认只分享给群成员。组织启用新版分析后，提及 `@Echo` 会预选新上传且支持分析的附件。核对「本次交给 Echo」后发送，可以逐项取消。项目群可见分析结果，文件不会自动加入项目资料或交给专家。单独的分工和执行按钮不携带群附件。
+- 回复本人旧消息时，手动勾选直接引用的附件。无法选用其他成员的群文件，请原发送人自行分析或授权发布为项目资料。回复引用与上传文件合计最多选 10 项。重试沿用原选择与请求编号，改选时生成新请求。模型配置改变后需刷新并重新核对。
+- 分工默认不从最近消息中自动提取附件分析回复。需要根据分析结果分工时，请单独选中那一条回复。此操作使用群里已公开的回复文字，原文件不会随任务转交。
+- 组织服务需应用 `034_project_echo_inputs.sql` 并开启 `ECHO_PROJECT_ANALYSIS=true`，返回 `projectEchoAnalysis` 和有效的 `projectEchoRevision`。缺少能力时沿用旧协议，历史文件不会自动交给模型。撤回或更改来源会阻止失效的分析写回，无法撤销已送达模型的请求。
+- 使用组织配置的视觉模型或 OCR 识别截图。OCR 仅提取文字，GIF 只读首帧。回答模型收到所选文件的识别内容。一般建议可独立回答，涉及项目决定、任务或历史事实的部分先在项目范围内核实。项目群分析不调用执行工具或联网搜索。
+- 可分析 PPTX、PDF、DOCX、XLSX、CSV、TXT、MD。「逐项分析」要求模型汇总本轮可读内容，详见每次回复的未读提示。PPTX 按放映顺序读取可见文字、表格、图表缓存及支持的直接关联图片，跳过隐藏页、讲者备注和裁剪图片，暂不核对整页布局。旧版 PPT 请先转成 PPTX。每轮最多识别 12 张图片或渲染页，累计提取文字上限 24,000 字。对长文件请按章节拆分，重要数值需对照原件。
 
 ### 从讨论确认分工
 
@@ -114,7 +120,7 @@ Echo 运行且联网时，客户端根据项目修订、当天日期和订阅变
 
 - 在服务端执行 `npm run build` 和 `node node_modules/vitest/vitest.mjs run test/projects.test.ts test/project-*.test.ts`。用例通过 Fastify 注入、临时 SQLite 和测试账号验证多成员分工、权限、资料、运行、审核与发布。结构化模型响应由测试桩提供。
 
-- 两仓联合测试可用 `ECHO_TEST_SERVER_DIST=../echo-agent-server/dist node node_modules/vitest/vitest.mjs run scripts/project-server-contract.test.mjs`。先构建同级服务端，使用与其 SQLite 依赖匹配并支持加载 ESM 的 Node 版本。测试将 Tauri 调用映射到 Fastify 本地请求，使用真实桌面分工及执行授权逻辑，以启动回调验证接手，并核对群附件的发送、重试、读取和资料隔离。不会启动真人会话或调用模型。未配置该变量时跳过联合测试。
+- 两仓联合测试可用 `ECHO_TEST_SERVER_DIST=../echo-agent-server/dist node node_modules/vitest/vitest.mjs run scripts/project-server-contract.test.mjs`。先构建同级服务端，使用与其 SQLite 依赖匹配并支持加载 ESM 的 Node 版本。测试将 Tauri 调用映射到 Fastify 本地请求，使用真实桌面分工及执行授权逻辑，以启动回调验证接手，并核对群附件的发送、重试、读取和资料隔离。模型 HTTP 使用替身，检查视觉请求原始字节及回答请求的识别文字。测试还会生成图文 PPTX，检查可见页顺序、表格和图片，确认隐藏页与备注没有进入回答请求。未配置该变量时跳过联合测试。
 - `pnpm build` 检查类型、文档预览依赖与生产包。
 - `node node_modules/vitest/vitest.mjs run --maxWorkers=3 project Project Sidebar work-backup` 覆盖项目、侧栏、备份与关联逻辑。
 - `cargo check --locked --manifest-path src-tauri/Cargo.toml` 检查原生模块。运行项目、组织与备份回归时，可先用 `cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --no-run` 编译。将输出中的测试程序路径赋给 `test_bin`，再运行以下命令，让测试使用临时目录，避免读取日常桌面配置。

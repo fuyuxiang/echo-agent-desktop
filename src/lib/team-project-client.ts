@@ -47,7 +47,13 @@ export interface ProjectWorkflowFeatures {
   executionLeases?: boolean;
   deliveryEvents?: boolean;
 }
-export interface ProjectCollaborationCapabilities extends ProjectWorkflowFeatures { automaticProjectMemory?: boolean; taskIdentity?: boolean; projectComments?: boolean; decisionRevisions?: boolean; projectDeletion?: boolean; projectConversation?: boolean; projectChatFiles?: boolean; projectConversationSettings?: boolean; projectUnread?: boolean; version: number; memberSearch: boolean; memberRoles: boolean; idempotentCreate: boolean }
+export interface ProjectEchoCapabilities {
+  projectEchoAnalysis?: boolean;
+  projectEchoRevision?: number;
+  projectEchoDocuments?: boolean;
+  projectEchoVision?: "vision" | "ocr" | "none";
+}
+export interface ProjectCollaborationCapabilities extends ProjectWorkflowFeatures, ProjectEchoCapabilities { automaticProjectMemory?: boolean; taskIdentity?: boolean; projectComments?: boolean; decisionRevisions?: boolean; projectDeletion?: boolean; projectConversation?: boolean; projectChatFiles?: boolean; projectConversationSettings?: boolean; projectUnread?: boolean; version: number; memberSearch: boolean; memberRoles: boolean; idempotentCreate: boolean }
 export const PROJECT_DELETED_MESSAGE = "共享项目已删除";
 export function projectCollaborationError(error: unknown): string {
   const text = String(error).replace(/^Error:\s*/, "");
@@ -104,9 +110,13 @@ export async function projectCollaborationCapabilities(operation = captureTeamPr
     const value = await teamProjectRequest<ProjectCollaborationCapabilities>("capabilities", undefined, undefined, undefined, operation);
     if (!value || !Number.isInteger(value.version) || value.version < 1) throw new Error("协作服务返回的功能版本不兼容，请联系管理员更新服务。");
     const capabilities = { version: value.version, memberSearch: value.memberSearch === true, memberRoles: value.memberRoles === true, idempotentCreate: value.idempotentCreate === true } as ProjectCollaborationCapabilities;
-    for (const feature of ["automaticProjectMemory", "taskIdentity", "projectComments", "decisionRevisions", "projectDeletion", "projectConversation", "projectChatFiles", "projectConversationSettings", "projectUnread", "assignmentBatches", "taskDependencies", "reviewDocuments", "executionLeases", "deliveryEvents"] as const) {
+    for (const feature of ["automaticProjectMemory", "taskIdentity", "projectComments", "decisionRevisions", "projectDeletion", "projectConversation", "projectChatFiles", "projectEchoAnalysis", "projectEchoDocuments", "projectConversationSettings", "projectUnread", "assignmentBatches", "taskDependencies", "reviewDocuments", "executionLeases", "deliveryEvents"] as const) {
       if (value[feature] === true) capabilities[feature] = true;
     }
+    const revision = value.projectEchoRevision;
+    if (revision !== undefined && Number.isSafeInteger(revision) && revision > 0) capabilities.projectEchoRevision = revision;
+    const vision = value.projectEchoVision;
+    if (vision === "vision" || vision === "ocr" || vision === "none") capabilities.projectEchoVision = vision;
     return capabilities;
   }
   catch (error) {
