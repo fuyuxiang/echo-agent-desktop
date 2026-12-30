@@ -43,5 +43,16 @@
   "libraryWithdraw": "撤回本人提交 target，可选 value 页码",
   "projectImport": "从桌面选文件添加到项目资料，可指定团队资料 target 作为被更新的版本",
   "projectRead": "只读指定项目登记的资料 target，受格式和解析状态限制",
-  "projectExport": "导出团队项目文档 target 到本机"
+  "projectExport": "导出团队项目文档 target 到本机",
+  "meetingList": "查录音清单、设备和当前状态",
+  "meetingRead": "读取本机会议 target 的纪要和分段转写，按起止秒提取待办；value 可指定片段起点（0 起）",
+  "meetingStart": "启动本机录音，name 标题、value 为 microphone/system/both；微信需桌面用户操作",
+  "meetingPause": "暂停录音 target",
+  "meetingResume": "恢复录音 target",
+  "meetingStop": "保存并结束录音 target",
+  "meetingTranscribe": "本机转写会议 target",
+  "meetingMinutes": "核对接收方后生成会议 target 的纪要",
+  "meetingExport": "导出会议 target，value 为 minutes/minutes_docx/minutes_pdf/audio/transcript/srt",
+  "meetingRename": "修改会议 target 的名称 name",
+  "meetingDelete": "永久删除会议 target 的记录和音频"
 }

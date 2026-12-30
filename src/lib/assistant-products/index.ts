@@ -3,6 +3,7 @@ import { check, digest, type Navigation, type Outcome, type Plan, type ProductTi
 import { projectAction } from "./projects";
 import { automationAction } from "./automations";
 import { libraryAction } from "./library";
+import { meetingAction } from "./meetings";
 import catalog from "./catalog.json";
 
 export type { Navigation, ProductTicket } from "./common";
@@ -11,6 +12,7 @@ async function prepare(ticket: ProductTicket, _navigation?: Navigation): Promise
   check(Object.hasOwnProperty.call(catalog, operation), "未登记的产品操作。");
   if (operation.includes("Automation") || operation === "weeklyReport") return automationAction(ticket, _navigation);
   if (operation.startsWith("library") || ["personalKnowledge","reindexKnowledge","projectImport","projectRead","projectExport"].includes(operation)) return libraryAction(ticket, _navigation);
+  if (operation.startsWith("meeting")) return meetingAction(ticket, _navigation);
   return projectAction(ticket);
 }
 
