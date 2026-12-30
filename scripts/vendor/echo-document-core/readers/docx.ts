@@ -1,4 +1,4 @@
-import { includes } from '../locations.js'
+import { chapterRange, includes } from '../locations.js'
 import { attr, children, elements, openOffice, type ReadOptions } from './office.js'
 
 const hidden = ['vanish', 'webHidden', 'specVanish']
@@ -59,15 +59,27 @@ export async function readWordBody(data: Buffer, options: ReadOptions) {
   const lines: string[] = []
   const gaps = new Set<string>()
   let paragraph = 0, table = 0, images = 0
-  for (const block of children(body)) {
+  const content = (node: Element) => elements(node, 't')
+    .filter(t => t.namespaceURI ? t.namespaceURI === body.namespaceURI : t.prefix === body.prefix)
+    .map(t => t.textContent).join('').trim()
+  const filter = options.selection
+  const blocks = children(body)
+  const chapter = filter?.chapter && chapterRange(blocks.map(block => block.localName === 'p' ? content(block) : ''), filter.chapter)
+  if (filter?.block === 'chapter' && !chapter) return {parts:[],notices:['无法确定唯一章节范围，未扩读全文。']}
+  for (const [index,block] of blocks.entries()) {
     const isTable = block.localName === 'tbl'
     if (!isTable && block.localName !== 'p') continue
     const label = isTable ? '表' + ++table : '段落' + ++paragraph
-    const filter = options.selection
-    if (filter?.block && (isTable !== (filter.block === 'table') || !includes(filter.rows, isTable ? table : paragraph))) continue
-    const content = (node: Element) => elements(node, 't')
-      .filter(t => t.namespaceURI ? t.namespaceURI === body.namespaceURI : t.prefix === body.prefix)
-      .map(t => t.textContent).join('').trim()
+    if (chapter && !includes(chapter,index)) continue
+    if (filter?.block === 'title') {
+      if (!isTable && elements(block,'pStyle').some(node => /^(?:title|heading[1-9]|标题[1-9]?)$/i.test(attr(node,'val')))) {
+        const text = content(block)
+        if (text) lines.push(label + ' ' + text)
+      }
+      continue
+    }
+    if ((filter?.block === 'table' || filter?.block === 'paragraph') &&
+      (isTable !== (filter.block === 'table') || !includes(filter.rows, isTable ? table : paragraph))) continue
     const text = isTable ? elements(block, 'tr').map((row, i) =>
       '行' + (i + 1) + ' ' + elements(row, 'tc').map(content).join(' | ')
     ).join('\n') : content(block)
@@ -79,6 +91,7 @@ export async function readWordBody(data: Buffer, options: ReadOptions) {
     }
   }
   const notices = ['仅解析正文段落和表格，未读批注、修订和页眉页脚。']
+  if (filter?.block === 'title') notices.push('只提取明确标记为标题的段落。')
   if (gaps.size) {
     const range = [...gaps].slice(0, 24).join('、')
     notices.push('图片未识别位置为' + range + (gaps.size > 24 ? '等 ' + gaps.size + ' 处' : '') + '。')

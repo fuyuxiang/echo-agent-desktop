@@ -38,13 +38,15 @@ function chartText(chart: Element) {
   return { text: lines.filter(Boolean).join('\n'), complete: withValues > 0 && withValues === groups.length }
 }
 
-function slideText(slide: Element) {
+function slideText(slide: Element, titles: boolean) {
   const lines: string[] = []
   for (const shape of elements(slide, 'sp')) {
     const title = elements(shape, 'ph').some(ph => ['title', 'ctrTitle'].includes(ph.getAttribute('type') ?? ''))
+    if (titles && !title) continue
     const body = elements(shape, 'p').map(text).filter(Boolean).join('\n') || text(shape)
     if (body) lines.push((title ? '# ' : '') + body)
   }
+  if (titles) return lines
   for (const table of elements(slide, 'tbl')) {
     for (const row of elements(table, 'tr')) lines.push(elements(row, 'tc').map(text).join(' | '))
   }
@@ -84,9 +86,10 @@ export async function readPresentation(buf: Buffer, options: ReadOptions & { ren
       }
     }
     const body = elements(slide, 'spTree')[0] ?? slide
-    const content = slideText(body)
-    const images = elements(body, 'blip')
-    const charts = elements(body, 'chart')
+    const titles = options.selection?.block === 'title'
+    const content = slideText(body, titles)
+    const images = titles ? [] : elements(body, 'blip')
+    const charts = titles ? [] : elements(body, 'chart')
     const refs = images.length || charts.length ? await pack.relations(path) : new Map<string, string>()
     let incomplete = false
     for (const ref of charts.slice(0, 20)) {

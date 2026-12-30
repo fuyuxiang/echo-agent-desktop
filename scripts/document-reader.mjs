@@ -7,6 +7,7 @@ import { boundDocument } from './vendor/echo-document-core/segments.ts'
 import { prepareOfficeRender } from './vendor/echo-document-core/render-preflight.ts'
 import { readPresentation } from './vendor/echo-document-core/readers/pptx.ts'
 import { readWordBody } from './vendor/echo-document-core/readers/docx.ts'
+import { tableComparison } from './vendor/echo-document-core/readers/table-sums.ts'
 import { readWorkbook } from './vendor/echo-document-core/readers/xlsx.ts'
 import { readCsv, readLines } from './vendor/echo-document-core/readers/text.ts'
 
@@ -119,6 +120,8 @@ async function read({meta,bytes}) {
   if (scope.error) return reject(scope.error)
   if (plan.pages && !['.pptx','.docx','.pdf'].includes(ext)) return reject('当前格式不支持分页，请指定行号或单元格。')
   const out = {parts:[],notices:[],images:[],allowTransfer:plan.allowTransfer, renderPages:[],renderSafe:false}
+  const comparison = meta.multiFile && meta.tablePair && plan.allowTransfer && ['.csv','.xlsx'].includes(ext)
+    ? tableComparison(meta.question, meta.priorTotals ?? undefined) : undefined
   const maxImages = plan.allowTransfer && plan.visual !== 'none' ? Math.min(12,meta.maxImages) : 0
   let left = 10*MiB
   const options = {check, documentMode:meta.mode, selection:scope, maxImages,
@@ -130,7 +133,7 @@ async function read({meta,bytes}) {
     }}
   if (['.pptx','.docx','.xlsx'].includes(ext)) await preflight(bytes)
   if (ext === '.pptx') {
-    const initial = await readPresentation(bytes,{check})
+    const initial = await readPresentation(bytes,{check,selection:scope})
     const wanted = plan.pages
     const visible = initial.pages.filter(p => !wanted || wanted.includes(p.page))
     if (wanted && visible.length !== wanted.length) return reject('指定页不在可见范围内。')
@@ -155,20 +158,21 @@ async function read({meta,bytes}) {
     if (gaps.length) out.notices.push('第 ' + pageList(gaps.map(p=>p.page)) + ' 页有未取得的图像或图表。')
   } else if (ext === '.docx') {
     const pagination = plan.pages || plan.visual === 'page'
-    const render = pagination && meta.render && maxImages && !scope.block && await prepareOfficeRender(bytes,'docx')
+    const render = pagination && plan.allowTransfer && meta.render && maxImages && !scope.block && await prepareOfficeRender(bytes,'docx')
     if (render && !('error' in render) && render.bytes.length <= left && !scope.rows) {
       out.renderSafe = true
       out.renderBytes = render.bytes.toString('base64')
       out.renderText = render.text
-      out.renderPages = (plan.pages ?? [1]).slice(0,maxImages)
-      out.notices.push('本次按转换结果分页，仅核对第 ' + pageList(out.renderPages) + ' 页。')
+      out.renderPages = (plan.pages ?? Array.from({length:maxImages},(_,i) => i+1)).slice(0,maxImages)
+      out.notices.push(plan.pages ? '按转换结果分页，请求核对第 ' + pageList(out.renderPages) + ' 页。'
+        : '按转换结果分页，最多核对前 ' + maxImages + ' 页。')
     } else if (plan.pages) return reject('Word 分页不可用，未扩读全文，请提供定稿 PDF。')
     if (!plan.pages) {
       Object.assign(out,await readWordBody(bytes,{...options,maxImages:out.renderSafe ? 0 : maxImages}))
       if (pagination && !out.renderSafe) out.notices.push('未核对 Word 整页版式。')
     }
   } else if (ext === '.xlsx') {
-    Object.assign(out,await readWorkbook(bytes, check, meta.question, scope))
+    Object.assign(out,await readWorkbook(bytes, check, meta.question, scope, comparison))
   } else if (ext === '.pdf') {
     const result = await pdfText(bytes,plan,out,meta,maxImages)
     if (result !== out) return result
@@ -176,11 +180,11 @@ async function read({meta,bytes}) {
     if (ext === '.csv' && bytes.length > 512*1024) return reject('CSV 超过 512 KiB，请拆分。')
     const text = decode(bytes)
     if (text.includes('\0')) invalid()
-    Object.assign(out,ext === '.csv' ? await readCsv(text,meta.question,scope) : readLines(text,scope))
+    Object.assign(out,ext === '.csv' ? await readCsv(text,meta.question,scope,comparison) : readLines(text,scope))
   } else return reject('不支持该格式。')
   if (!plan.allowTransfer) out.notices.push('仅限本机处理，禁止外发。')
   const bounded = await boundDocument(out.parts.filter(p=>p.text.trim()),out.notices,{check,question:meta.question,full:meta.full,budget:meta.full ? 144000 : 24000})
-  return {...out,...bounded}
+  return {...out,...bounded,...(comparison && {totals:comparison.totals})}
 }
 
 const input = await frames().catch(() => process.exit(2))

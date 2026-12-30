@@ -21,8 +21,15 @@ export function wantsSum(question = '') {
   return /汇总|合计|总计|求和|总和|总额|总数|共计|一共|\bsum\b/i.test(question)
 }
 
-export function tableSums(rows: TableRow[], question: string, complete: boolean) {
-  if (!wantsSum(question)) return []
+// Values travel in the current turn only. Never parse model output or quoted prose as a total.
+type Total = { heading:string; range:string; value:string }
+export type Comparison = { totals:Total[]; prior?:Total[] }
+export function tableComparison(question: string, prior?: Total[]): Comparison | undefined {
+  if (/差额|相差|差异|差值|对比|比较|差多少|difference|compare/i.test(question)) return {totals:[],prior}
+}
+
+export function tableSums(rows: TableRow[], question: string, complete: boolean, comparison?: Comparison) {
+  if (!wantsSum(question) && !comparison) return []
   const failed = '无法可靠合计，'
   if (!complete || rows.length < 2) return [failed + '表头、明细或读取范围不完整。']
   if (/只|仅|筛选|包含|排除|大于|小于|高于|低于|[<>=]|按.+分/.test(question)) {
@@ -49,12 +56,31 @@ export function tableSums(rows: TableRow[], question: string, complete: boolean)
     // row. Never label a subtotal, a cached formula or a hidden range as fresh.
     if (total?.formula !== undefined && (total.formula.replace(/[$\s]/g, '').toUpperCase() !== 'SUM(' + range + ')' ||
         last - first + 1 !== detail.length)) continue
+    if (comparison && last-first+1 === detail.length &&
+        [...header.cells.values()].filter(v => v.value.trim() === name).length === 1) {
+      comparison.totals.push({ heading:name, range, value:display(sum) })
+    }
     let line = '全部可见明细 ' + name + '（' + range + '，' + detail.length + ' 行）重算合计 ' + display(sum)
     if (total && decimal(total.value) !== undefined && decimal(total.value) !== sum) {
       line += '，与 ' + col + footer!.number + (total.formula ? ' 公式缓存 ' : ' 原值 ') + total.value + ' 存在差异'
     }
     output.push(line + '。')
     if (output.length === 12) break
+  }
+  if (comparison?.prior) {
+    let count = 0
+    for (const current of comparison.totals) {
+      const previous = comparison.prior.filter(t => t.heading === current.heading)
+      if (previous.length !== 1) continue
+      const [first] = previous
+      const a = decimal(first.value), b = decimal(current.value)
+      if (a === undefined || b === undefined) continue
+      const delta = b - a
+      output.push('附件 2 减附件 1，' + current.heading + ' ' + current.value + ' − ' + first.value + ' = ' +
+        display(delta) + '（附件 2 的 ' + current.range + ' 与附件 1 的 ' + first.range + '，按可见明细）。')
+      count++
+    }
+    if (output.length && !count) output.push('两份材料缺少可核对的唯一同名数值列，未计算差额。')
   }
   output.push(output.length ? '仅计算以上可核对的列，未按其他条件筛选。'
     : failed + '缺少完整的数值列，或包含未重算的公式、非数字或混合单位。')

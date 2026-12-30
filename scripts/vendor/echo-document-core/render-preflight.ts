@@ -83,6 +83,10 @@ async function cleanWord(pack: Pack): Promise<Word | { error: WordRisk }> {
       if (!/^[a-zA-Z0-9 .%_-]{1,64}$/.test(attr.value)) error = 'word_layout'
       else attrs += ' w:' + attr.localName + '="' + attr.value + '"'
     }
+    // The private text witness carries explicit page boundaries like pdftotext.
+    // They must survive rendering even when automatic line wrapping changes.
+    if ((tag === 'br' && node.getAttributeNS(w,'type') === 'page') ||
+      (tag === 'pageBreakBefore' && end && !/^(false|0|off)$/i.test(node.getAttributeNS(w,'val') ?? ''))) text += '\f'
     const before = end
     if (tag === 'tbl') {
       if (depth !== 1) error = 'word_layout'

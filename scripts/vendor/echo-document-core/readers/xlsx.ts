@@ -1,9 +1,9 @@
 import { includes, type Selection } from '../locations.js'
-import { tableSums, type TableRow } from './table-sums.js'
+import { tableSums, type TableRow, type Comparison } from './table-sums.js'
 import { attr, elements, openOffice } from './office.js'
 
 /** 群文件只取单元格值，避免执行公式或展开未引用的内嵌文件。 */
-export async function readWorkbook(data: Buffer, check: () => void, question = '', scope?: Selection) {
+export async function readWorkbook(data: Buffer, check: () => void, question = '', scope?: Selection, comparison?: Comparison) {
   const pack = await openOffice(data)
   const book = await pack.xml('xl/workbook.xml')
   if (!book) throw new Error('无法读取工作簿')
@@ -85,7 +85,7 @@ export async function readWorkbook(data: Buffer, check: () => void, question = '
       if (cellsLeft <= 0) break
     }
     if (lines.length) {
-      const totals = tableSums(table, question, !gaps.has(i+1) && cellsLeft > 0)
+      const totals = tableSums(table, question, !gaps.has(i+1) && cellsLeft > 0, matches.length === 1 ? comparison : undefined)
       parts.push({ text: [title, ...totals, ...lines].join('\n') })
     }
   }
