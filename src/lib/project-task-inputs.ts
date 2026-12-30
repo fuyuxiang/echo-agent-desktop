@@ -36,6 +36,10 @@ export function assertTaskChatFiles(expected: TaskItem["chatFileInputs"], actual
   }
 }
 
+export function taskChatFileRefs(task: TeamTask) {
+  return task.chatFileInputs?.map(({messageId,revision,fileId}) => ({messageId,revision,fileId}));
+}
+
 export function taskInputs(row: UnifiedTask, rows: UnifiedTask[], project: ProjectMeta) {
   const inputs = new Map<string, ProjectChatAttachment>();
   const add = (input: ProjectChatAttachment) => {

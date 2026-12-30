@@ -65,6 +65,32 @@ it("never adopts server-only grants, cancelled approvals or changed tasks", asyn
   expect(start).not.toHaveBeenCalled();
   expect(localApproval(key)).toBeUndefined();
 });
+
+it("pins only group file identifiers and blocks a changed, missing or unsupported manifest on reconnect", async () => {
+  snapshot.tasks[0].publishedDocument = doc;
+  snapshot.projectTaskChatFiles = true;
+  const ref = {messageId:"message",revision:4,fileId:"report"};
+  const file = {...ref, name:"未发布版本.txt",size:54,mime:"text/plain"};
+  const start = vi.fn<StartTeamWork>().mockResolvedValue("session");
+  for (const invalid of ["changed","removed","unsupported"]) {
+    task.chatFileInputs = [file];
+    await authorizeExecution("team","local",task,"model-A");
+    expect(vi.mocked(invoke).mock.lastCall?.[1]).toMatchObject({action:"grantExecution",body:{chatFileInputs:[ref]}});
+    expect(JSON.stringify(localApproval(key))).not.toContain(file.name);
+    if (invalid === "changed") task.chatFileInputs = [{...file,revision:5}];
+    if (invalid === "removed") delete task.chatFileInputs;
+    if (invalid === "unsupported") delete snapshot.projectTaskChatFiles;
+    await processExecutionGrant(key,start);
+    expect(start).not.toHaveBeenCalled();
+    expect(localApproval(key)).toBeUndefined();
+  }
+  snapshot.projectTaskChatFiles = true;
+  task.chatFileInputs = [file];
+  await authorizeExecution("team","local",task,"model-A");
+  await Promise.all([processExecutionGrant(key,start), processExecutionGrant(key,start)]);
+  expect(start).toHaveBeenCalledOnce();
+  expect(start.mock.calls[0][1].chatFileInputs).toEqual([file]);
+});
 it("rechecks account boundaries before claim and never repeats uncertain starts", async () => {
   snapshot.tasks[0].publishedDocument = doc;
   const start = vi.fn<StartTeamWork>(async (_project, _task, _model, capability) => {
