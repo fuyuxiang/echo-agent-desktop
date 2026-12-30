@@ -1,3 +1,4 @@
+import { useOrgSessionStore } from "@/stores/org-session-store";
 import { flushProjectPersistence, useProjectsStore } from "@/stores/projects-store";
 import { canStoreDecision } from "../project-decision";
 import { captureTeamProjectOperation, canEditTeamProject, teamProjectRequest, type ProjectAction, type TeamProjectSnapshot } from "../team-project-client";
@@ -20,9 +21,19 @@ const localProject = (ticket: ProductTicket): Plan => {
       check(localState().projects === store.projects && !localState().persistError);
       const id = await apply();
       await flushProjectPersistence();
-      const saved = localState().projects.find(v => v.id === id);
+      const saved = localState().projects.find(v => v.id === (p?.id ?? id));
       check(!localState().persistError && (a.operation === "deleteProject" ? !saved : saved));
-      return {id, name:saved?.name, message: title + "已保存 · " + (saved?.name || p?.name) + " #" + id};
+      let status: string | undefined;
+      if (a.operation === "projectTask" || a.operation === "taskStatus") {
+        const task = saved?.tasks.find(v => v.id === id);
+        check(task && task.status === (a.operation === "projectTask" ? "pending" : a.value));
+        status = task.status;
+      } else if (a.operation === "projectDecision" || a.operation === "retireDecision") {
+        const decision = saved?.decisions?.find(v => v.id === id);
+        check(decision && (a.operation === "retireDecision" ? decision.status === "retired" : decision.content === a.text?.trim()));
+        status = decision.status;
+      }
+      return {id, status, name:saved?.name, message:title + "已保存 · " + (saved?.name || p?.name) + " #" + id + (status ? " · " + status : "")};
     },
   });
   if (create) {
@@ -57,15 +68,14 @@ const localProject = (ticket: ProductTicket): Plan => {
     }
     case "projectTask": {
       const name = need(a.name);
-      return write("添加个人待办", [name,a.text].filter(Boolean).join("\n"), () => {
-        store.addTask(p.id,name,undefined,{description:a.text}); return p.id;
-      });
+      return write("添加个人待办", [name,a.text].filter(Boolean).join("\n"), () =>
+        store.addTask(p.id,name,undefined,{description:a.text}));
     }
     case "taskStatus": {
       const task = tasks.find(v => v.id === need(a.target));
       check(task);
       const status = choose(a.value,["pending","in_progress","paused","completed"] as const);
-      return write("调整待办状态", task.title + " #" + task.id + " → " + status, () => { store.moveTask(p.id,task.id,status); return p.id; });
+      return write("调整待办状态", task.title + " #" + task.id + " → " + status, () => { store.moveTask(p.id,task.id,status); return task.id; });
     }
     case "projectDecision":
     case "retireDecision": {
@@ -73,12 +83,15 @@ const localProject = (ticket: ProductTicket): Plan => {
       check(!a.target || d);
       if (a.operation === "retireDecision") {
         check(d);
-        return write("停用项目决定", d.content, () => { store.setDecisionRetired(p.id,d.id,true); return p.id; });
+        return write("停用项目决定", d.content, () => { store.setDecisionRetired(p.id,d.id,true); return d.id; });
       }
       const content = need(a.text);
       decisionSafe(content);
       return write(d ? "修订项目决定" : "新增项目决定", [d?.content,content].filter(Boolean).join("\n→ "), () => {
-        store.saveDecision(p.id,{content,rationale:d?.rationale ?? ""}, d?.id); return p.id;
+        store.saveDecision(p.id,{content,rationale:d?.rationale ?? ""}, d?.id);
+        const row = localState().projects.find(v=>v.id === p.id)?.decisions?.find(v=>d ? v.id === d.id : !p.decisions?.some(old=>old.id === v.id));
+        check(row);
+        return row.id;
       });
     }
     default: throw new Error("该操作不适用于个人项目");
@@ -129,19 +142,21 @@ export async function projectAction(ticket: ProductTicket): Promise<Plan> {
   const admin = p.role === "admin";
   const write = (title:string, impact:string, action:ProjectAction, body?:object, target?:string,
     verify?: (next:TeamProjectSnapshot, created?:string) => {id:string; status?:string} | undefined):Plan => ({
-    title, detail:"团队项目《" + p.name + "》 #" + p.id + " · 全部项目成员可见\n" + impact,
-    version:[p.revision,p.role,p.ownerId,members,p.tasks.find(t => t.id === a.target),p.decisions.find(d => d.id === a.target)],
+    title, detail:"团队项目《" + p.name + "》 #" + p.id + (["reviewDelivery","submitDelivery"].includes(action)
+      ? " · 审核说明仅提交人与审核人可见，任务状态对项目成员可见。" : " · 全部项目成员可见") + "\n" + impact,
+    version:[p.revision,p.role,p.ownerId,members,p.tasks.find(t => t.id === a.target),p.decisions.find(d => d.id === a.target),
+      p.assets.find(v => v.id === a.resourceId)],
     apply:async () => {
-      const response = await call<{id?:string} | null>(action, body, target);
+      const response = await call<{id?:string;delivery?:{id:string}} | null>(action, body, target);
       identity.assertCurrent();
       if (action === "delete") {
         check(response?.id === id);
         return {id,message:"已删除团队项目 #" + id};
       }
       const next = await snapshot();
-      const item = verify?.(next,response?.id) ?? (!verify ? {id:next.id,status:"已更新"} : undefined);
+      const item = verify?.(next,action === "submitDelivery" ? response?.delivery?.id : response?.id) ?? (!verify ? {id:next.id,status:"已更新"} : undefined);
       check(item,"操作后未能核实目标状态，请刷新查看。");
-      return {...item, message:title + " · " + next.name + " #" + item.id + " " + (item.status ?? "已核实")};
+      return {id:item.id, status:item.status, message:title + " · " + next.name + " #" + item.id + " " + (item.status ?? "已核实")};
     },
   });
   const expectedRevision = p.revision;
@@ -204,9 +219,16 @@ export async function projectAction(ticket: ProductTicket): Promise<Plan> {
   check(t);
   const label = t.title + " #" + t.id;
   const revision = {expectedRevision:t.revision};
+  const actor = useOrgSessionStore.getState().session?.user?.id;
   switch (a.operation) {
-    case "claimTask":
-      return write("接手任务",label,"claimTask",revision,t.id,next => next.tasks.find(v => v.id === t.id && !!v.assigneeId));
+    case "claimTask": {
+      check(actor && !t.chatFileInputs?.length && !t.executionBusy && !t.executionGrant
+        && t.status !== "accepted" && (!t.assignmentId || !t.assigneeId || t.assigneeId === actor),
+        "请从团队任务详情核对负责人、设备和输入文件后接手。");
+      const change = t.assigneeId && t.assigneeId !== actor ? " · 原负责人 " + (t.assigneeName || t.assigneeId) : "";
+      return write("接手任务",label + change + " · 改为本人负责，标记为进行中，不会启动设备。","claimTask",revision,t.id,
+        next => next.tasks.find(v => v.id === t.id && v.assigneeId === actor && v.status === "in_progress" && v.revision === t.revision + 1));
+    }
     case "assignTask": {
       const assignee = members.find(m => m.userId === a.memberId);
       check(assignee && canEditTeamProject(assignee.role));
@@ -217,12 +239,25 @@ export async function projectAction(ticket: ProductTicket): Promise<Plan> {
       const status = choose(a.value,["pending","in_progress","blocked","review"] as const);
       return write("调整共享任务状态",label + " → " + status,"updateTask",{...revision,status},t.id,next => next.tasks.find(v => v.id === t.id && v.status === status));
     }
+    case "submitDelivery": {
+      const {deliveryPermissions} = await import("@/components/ProjectReviewDocuments");
+      const file = p.assets.find(v => v.id === a.resourceId);
+      check(p.reviewDocuments && deliveryPermissions(p,t,actor).submit && file?.status === "ready"
+        && (!file.currentDocumentId || file.currentDocumentId === file.id),"请选择本人可送审任务和当前就绪的项目资料。");
+      return write("提交现有团队资料送审",[label,file.title + " V" + file.version + " #" + file.id,
+        "保留原资料可见范围，送审后尚未验收或发布。",a.text].filter(Boolean).join("\n"),"submitDelivery",
+        {...revision,documentId:file.id,clientRequestId,note:a.text},t.id,(next,created) => {
+          const delivered = next.tasks.find(v => v.id === t.id)?.delivery;
+          return delivered && delivered.id === created && delivered.documentId === file.id && delivered.status === "submitted" ? delivered : undefined;
+        });
+    }
     case "publishDelivery":
     case "acceptDelivery":
     case "returnDelivery": {
       const d = t.delivery;
       const publish = a.operation === "publishDelivery";
-      check(d && d.id === a.resourceId && d.status === (publish ? "accepted" : "submitted"));
+      const {deliveryPermissions} = await import("@/components/ProjectReviewDocuments");
+      check(p.reviewDocuments && d && d.id === a.resourceId && deliveryPermissions(p,t,actor)[publish ? "publish" : "review"]);
       const status = publish ? "published" : a.operation === "returnDelivery" ? "returned" : "accepted";
       const note = status === "returned" ? need(a.text) : a.text;
       return write(publish ? "发布已验收成果" : status === "accepted" ? "验收成果（不发布）" : "退回成果",

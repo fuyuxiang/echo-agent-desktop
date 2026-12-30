@@ -47,7 +47,7 @@
 | 项目页 · 新建、查看、改名、目标与删除 | `createProject`、`createTeamProject`、`projectDetails`、`renameProject`、`projectGoal`、`deleteProject` | 本机项目核 `projects_save` 持久化与项目 ID。团队通过 `org_project_request` 核对账号、项目角色和修订，管理限管理员。关联共享关系的本机删除须从项目页处理 | products |
 | 项目页 · 成员与项目决定 | `inviteMember`、`changeRole`、`removeMember`、`projectDecision`、`retireDecision` | 成员限团队管理员，核对用户名或成员号、角色及当前快照，不能移除所有者。本机与团队决定分开读写，团队修改已有决定限管理员 | products |
 | 待办与共享任务 · 建单、接手、分配、状态 | `projectTask`、`sharedTask`、`claimTask`、`assignTask`、`taskStatus` | 本机待办落项目记录。明确共享并有编辑权限才走团队接口，核对任务编号、负责人或状态。建单和接手均不代表执行设备已启动 | products |
-| 项目任务页 · 退回、验收、发布 | `returnDelivery`、`acceptDelivery`、`publishDelivery` | 由组织接口核验角色。核对交付 ID、文件版本、修订和可见范围，验收与发布分别确认。返回快照须对应同一交付和新状态 | products |
+| 项目任务页 · 送审、退回、验收、发布 | `submitDelivery`、`returnDelivery`、`acceptDelivery`、`publishDelivery` | 负责人可将当前项目内已就绪资料提交审核。按任务页和组织接口核验角色，核对交付 ID、文件版本、修订和可见范围，验收与发布分别确认。返回快照须对应同一交付和新状态 | products |
 | 自动化页 · 列表、创建、调整与删除 | `listAutomations`、`createAutomation`、`weeklyReport`、`rescheduleAutomation`、`pauseAutomation`、`resumeAutomation`、`deleteAutomation` | 仅本人默认范围或指定本机项目。`automations_snapshot`、`automations_save`、`automations_set_status`、`automations_delete` 核对计划编号、启停及下次运行。周报按本机时区重新读项目登记记录，不复用本轮附件 | automation、catalog |
 | 自动化页 · 运行、停止与输出 | `runAutomation`、`stopAutomation`、`resultAutomation` | `automations_run` 返回运行编号，停止需再查记录，`automation_run_result` 成功后在桌面读取有限文本。微信仅查运行状态，不返回输出正文 | automation |
 | 知识库 · 本人本机资料 | `personalKnowledge`、`reindexKnowledge` | 限本机获准的个人知识。核对检索片段、行号或索引状态和文件数 | library |
@@ -82,7 +82,7 @@
 ### 部分接入与仍需产品界面处理
 
 - **微信**可接收符合授权的查询与写入回执。实际投递受桌面在线、连接、激活与消息时限约束。涉及录音启动、文件选择、账号登录、浏览器授权、恢复迁移和安装重启，无法仅凭微信完成。旧确认不在新账号或重启后生效，需重新查询并明确下一步。不能把打开页面计作完成。
-- **项目与任务**尚未把批量分工草案、设备接手执行、提交新交付、任意项目设置和所有项目归档操作逐一接入个人工具。任务级配置限获准的非组织会话。团队定时周报、任意外部取数和长期保存临时附件权限未接入。
+- **项目与任务**尚未把批量分工草案、设备接手执行、提交本机新文件、任意项目设置和所有项目归档操作逐一接入个人工具。任务级配置限获准的非组织会话。团队定时周报、任意外部取数和长期保存临时附件权限未接入。
 - **资料和会议**的完整版本历史、多格式全文差异、逐页视觉、原生输入设备细选及直接发布会议待办需从原流程办理。本机项目导出可在原资料页处理。
 - **设置与数据**的新凭据、新连接器、新通知端点、完整技能与插件管理、所有快捷键和个性化配置、任意历史任务删除、备份成果选择以及恢复后匹配某一特定文件，仍需由桌面对应功能处理。重启后的状态需在当前身份下主动查询，未实现跨重启自动续办。
 
