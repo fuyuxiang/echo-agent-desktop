@@ -29,6 +29,7 @@ async function experts(ticket:ProductTicket):Promise<Plan> {
   const expert=items.find(v => v.id === a.target);
   check(expert);
   const clear = a.operation === "memoryClearExpert";
+  check(clear || a.operation === "memoryExpertMode");
   const mode = clear ? expert.mode : choose(a.value,["mention","proactive","paused"] as const);
   const label = (team ? "团队项目" : "个人项目") + "《" + project.name + "》 #" + project.id + "\n" + expert.name + " #" + expert.id;
   return {title:clear?"清空本项目的专家记忆":"修改本项目专家参与方式",detail:label + (clear ? "\n无法撤销，其他项目不受影响。" : "\n" + expert.mode + " → " + mode),
@@ -67,6 +68,7 @@ export async function memoryAction(ticket:ProductTicket, _navigation?:Navigation
   const r = global.find(row => row.id === a.target);
   check(r);
   const forget = a.operation === "memoryForget";
+  check(forget || a.operation === "memoryCorrect");
   const content = forget ? "" : need(a.text);
   check(canStoreDecision(content),"记忆不可包含凭证。");
   return {title:forget?"遗忘个人记忆":"更正个人记忆",detail:[r.key + " #" + r.id,r.content,content && "改为 " + content].filter(Boolean).join("\n"),

@@ -29,7 +29,7 @@ export async function handleProduct(ticket: ProductTicket, navigation?: Navigati
     return plan;
   }
   const { title, detail } = plan;
-  const revision = await digest([ticket.request, ticket.generation, ticket.team, ticket.project, plan.version]);
+  const revision = await digest([ticket.request, ticket.generation, !!ticket.remote, ticket.team, ticket.project, plan.version]);
   const preview = { title, detail, revision };
   if (!ticket.approved) return { preview };
   check(ticket.approved.revision === revision && ticket.approved.title === title && ticket.approved.detail === detail);

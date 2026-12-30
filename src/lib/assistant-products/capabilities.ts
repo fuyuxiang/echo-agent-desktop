@@ -143,6 +143,7 @@ export async function capabilityAction(ticket:ProductTicket,_navigation?:Navigat
       ({id:qualifiedName || name,name,scope,enabled,builtinStatus,version}))}};
     const selected=unique(skills.filter(v => (v.qualifiedName || v.name) === a.target));
     const enabled=toggle(a.value), install=a.operation === "skillInstall";
+    check(install || a.operation === "skillToggle");
     check(!selected.orgManaged && (install ? selected.desktopBuiltin : !selected.builtinStatus || selected.builtinStatus === "installed"),
       "组织或未安装的技能需要在桌面目录核对。");
     return {title:install?(enabled?"安装内置技能":"移除内置技能"):(enabled?"启用技能":"停用技能"),detail:selected.name + " · " + selected.scope + " · " + a.target,
@@ -160,6 +161,7 @@ export async function capabilityAction(ticket:ProductTicket,_navigation?:Navigat
   const server=unique(servers.filter(v => v.name === a.target));
   check(server.editable && !server.name.startsWith("echoagent-") && server.name !== "echoagent_organization_memory");
   const removing=a.operation === "connectorDelete";
+  check(removing || a.operation === "connectorToggle");
   const enabled=!removing && toggle(a.value);
   return {title:removing?"移除连接器":enabled?"启用连接器":"停用连接器",
     detail:server.name + " · " + server.source + " · " + (server.transport ?? "已配置服务") + "\n影响使用此连接器的任务，个人助理不会继承其工具。",
