@@ -14,7 +14,7 @@
     "retrieval:check": "node scripts/prepare-retrieval-models.mjs --check",
     "test:retrieval-packaging": "node --test scripts/test-browser-extension.mjs scripts/test-retrieval-models.mjs",
     "test:retrieval-offline": "node scripts/test-bundled-retrieval.mjs",
-    "office:test": "pnpm office:build && node scripts/test-office-worker.mjs && node scripts/test-office-structured.mjs && node scripts/test-office-editable.mjs",
+    "office:test": "pnpm office:build && node scripts/test-document-contract.mjs && node scripts/test-document-reader.mjs && node scripts/test-office-worker.mjs && node scripts/test-office-structured.mjs && node scripts/test-office-editable.mjs",
     "preview": "vite preview",
     "tauri": "tauri",
     "dist": "node -e \"process.platform==='win32'?require('child_process').execFileSync('powershell',['-ExecutionPolicy','Bypass','-File','scripts/build.ps1'],{stdio:'inherit'}):require('child_process').execFileSync('bash',['scripts/build.sh'],{stdio:'inherit'})\"",
