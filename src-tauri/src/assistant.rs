@@ -1499,6 +1499,8 @@ struct Proposal {
     session_id: String,
     title: String,
     detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    permission_preview: Option<String>,
     created_at: i64,
     action: Action,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1699,6 +1701,16 @@ fn expired(action: &Proposal) -> bool {
                 > 30 * 60)
 }
 
+fn dispatch_preview(mode: &str, detail: &str) -> Result<String, String> {
+    let label = match mode {
+        "ask" => "操作前询问",
+        "auto" => "自动判断",
+        "always-approve" => "始终允许",
+        _ => return Err("无法确认新任务权限，请重新选择".into()),
+    };
+    Ok(format!("新任务权限为{label}。\n{detail}"))
+}
+
 fn propose(
     scope: &Conversation,
     action: Action,
@@ -1707,6 +1719,13 @@ fn propose(
     title: String,
     detail: String,
 ) -> Result<Proposal, String> {
+    let (permission_preview, detail) = if matches!(action, Action::New { .. }) {
+        let mode = crate::harness::permission_config::resolve_new_session_permission_mode(None)?;
+        let preview = dispatch_preview(&mode, &detail)?;
+        (Some(mode), preview)
+    } else {
+        (None, detail)
+    };
     let id = Uuid::now_v7().simple().to_string()[24..].to_ascii_uppercase();
     let session_id = scope.session_id.clone().ok_or("助理会话尚未就绪")?;
     update(|store| {
@@ -1727,6 +1746,7 @@ fn propose(
                 && previous.project == project
                 && previous.handoff == handoff
                 && previous.title == title
+                && previous.permission_preview == permission_preview
                 && previous.detail == detail
                 && previous.audience.as_deref().unwrap_or("local") == scope.audience
                 && serde_json::to_value(&previous.action).ok() == serde_json::to_value(&action).ok()
@@ -1741,6 +1761,7 @@ fn propose(
             session_id,
             title,
             detail,
+            permission_preview,
             created_at: chrono::Utc::now().timestamp(),
             action,
             project,
@@ -2087,6 +2108,13 @@ async fn execute_action(
             text,
             project_id,
         } => {
+            let expected = proposal.permission_preview.as_deref().ok_or("请重新发起交办并确认新任务权限")?;
+            // Check before preparing a project or copying inputs. Reservation
+            // checks it again under the native permission transition lock.
+            crate::harness::permission_config::require_new_session_permission_preview(
+                crate::harness::permission_config::resolve_new_session_permission_mode(None),
+                Some(expected),
+            )?;
             let prepared = match &proposal.project {
                 Some(project) => Some(project.prepare(app, &text).await?),
                 None if project_id.is_some() => return Err("请重新查询项目后提交任务".into()),
@@ -2101,8 +2129,8 @@ async fn execute_action(
                 state,
                 cwd,
                 prepared.as_ref().and_then(|item| item.model.clone()),
-                Some("ask".into()),
                 None,
+                Some(expected.to_owned()),
                 None,
                 project_id,
                 Some(format!("{}:{}", proposal.session_id, proposal.id)),
@@ -5005,6 +5033,18 @@ fn remember_project_source(session: &str, source: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dispatched_tasks_bind_the_permission_mode_shown_at_confirmation() {
+        use crate::harness::permission_config::require_new_session_permission_preview;
+        assert!(dispatch_preview("unknown", "任务").is_err());
+        for (mode, label) in [("ask", "询问"), ("auto", "自动"), ("always-approve", "始终允许")] {
+            let detail = dispatch_preview(mode, "方案").unwrap();
+            assert!(detail.contains(label) && detail.contains("方案"));
+            assert!(require_new_session_permission_preview(Ok(mode.into()), Some(mode)).is_ok());
+        }
+        assert!(require_new_session_permission_preview(Ok("always-approve".into()), Some("ask")).is_err());
+    }
+
     #[test]
     fn retry_only_unused_project_reservations_from_a_previous_process() {
         let id = Uuid::now_v7().to_string();
