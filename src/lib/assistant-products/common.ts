@@ -27,6 +27,7 @@ export interface ProductTicket {
 export interface Navigation {
   settings: (section: SettingsSectionId, target?: SettingsDirectTarget) => void;
   connect?: () => Promise<void>;
+  deleteSession?: (sessionId: string, cwd: string) => Promise<void>;
   navigate: (label: string) => void;
 }
 export interface Outcome { result?: object; preview?: Preview }

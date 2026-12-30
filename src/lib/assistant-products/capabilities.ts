@@ -1,5 +1,5 @@
 import {
-  agentFindSessionSummary, agentSessionUsage, agentSetModel, agentsDefaultsGet, agentsDefaultsSave,
+  agentFindSessionSummary, agentSessionUsage, agentSetModel, agentSetSessionExpert, agentsDefaultsGet, agentsDefaultsSave,
   agentsDelete, agentsList, agentsSave, agentsTemplate, mcpAuthTrigger, mcpDelete, mcpList, mcpToggle,
   pluginsAction, pluginsList, providersList, providersTestSavedModelConnection, setBuiltinInstalled,
   skillsList, skillsToggle,
@@ -13,7 +13,7 @@ function unique<T>(items:T[]):T {
 }
 const toggle = (value?:string) => choose(value,["on","off"] as const) === "on";
 
-async function taskAction(ticket:ProductTicket):Promise<Plan> {
+async function taskAction(ticket:ProductTicket, navigation?:Navigation):Promise<Plan> {
   const a=ticket.request;
   const id=need(a.target);
   const task=await agentFindSessionSummary(id);
@@ -24,7 +24,32 @@ async function taskAction(ticket:ProductTicket):Promise<Plan> {
     const {inputTokens,outputTokens,totalTokens,cachedReadTokens,modelCalls,usageIsIncomplete}=usage;
     return {result:{id,inputTokens,outputTokens,totalTokens,cachedReadTokens,modelCalls,usageIsIncomplete}};
   }
+  if (a.operation === "sessionDelete") {
+    const remove=navigation?.deleteSession;
+    check(remove && !task.projectId && (!task.status || ["completed","stopped","failed"].includes(task.status)),
+      "请先结束任务。关联项目的会话请从对应项目管理。");
+    const {SESSION_DELETION_NOTICE}=await import("../side-chat-lifecycle");
+    const {useSessionsStore}=await import("@/stores/sessions-store");
+    const sideChats=useSessionsStore.getState().sideChats[id];
+    return {title:"永久删除本人任务",detail:label + "\n" + SESSION_DELETION_NOTICE,version:[task,sideChats],
+      apply:async () => {
+        check(useSessionsStore.getState().sideChats[id] === sideChats);
+        await remove(id,task.cwd);
+        check(await agentFindSessionSummary(id) === null,"任务状态尚未确认，请核对删除结果。");
+        return {deleted:id,message:label + " 已删除。"};
+      }};
+  }
   const resource=need(a.resourceId);
+  if (a.operation === "sessionExpert") {
+    const expert=unique((await agentsList()).filter(e=>e.name === resource && e.scope !== "project"));
+    check(expert.raw && (!expert.builtinStatus || expert.builtinStatus === "installed"));
+    return {title:"设置任务专家",detail:label + "\n绑定 " + expert.name + " · " + expert.scope + "，不启动执行。",
+      version:[task,expert],apply:async () => {
+        await agentSetSessionExpert(id,expert.identity || expert.path,expert.name,"local",undefined,expert.path,expert.raw);
+        check((await agentFindSessionSummary(id))?.expertName === expert.name);
+        return {expertName:expert.name,message:label + " 已绑定专家 " + expert.name + "，没有启动执行。"};
+      }};
+  }
   if (a.operation === "sessionPlugin") {
     const plugin=unique((await pluginsList(id)).plugins.filter(p => p.id === resource));
     const enabled=toggle(a.value);
@@ -58,7 +83,7 @@ async function taskAction(ticket:ProductTicket):Promise<Plan> {
 export async function capabilityAction(ticket:ProductTicket,_navigation?:Navigation):Promise<Plan> {
   const {request:a}=ticket;
   check(!ticket.project && !a.projectId);
-  if (a.operation.startsWith("session")) return taskAction(ticket);
+  if (a.operation.startsWith("session")) return taskAction(ticket,_navigation);
   if (a.operation === "pluginList") return {result:{plugins:(await pluginsList()).plugins.map(({id,name,scope,enabled,version,trusted}) =>
     ({id,name,scope,enabled,version,trusted}))}};
   if (a.operation.startsWith("model")) {

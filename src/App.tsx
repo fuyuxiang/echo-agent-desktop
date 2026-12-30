@@ -1736,7 +1736,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     currentAssistant?.name || "Echo",
     saved => setAssistantSession(previous => previous && { ...previous, name: saved.name || "Echo" }),
     showToast,
-    { settings: openSettings, navigate: label => handleNavigate(label) },
+    { settings: openSettings, navigate: label => handleNavigate(label), deleteSession: (id, cwd) => handleDeleteSession(id, cwd) },
   );
   const assistantSendBlocked = !!(assistantScope?.historyOnly || scopeError || (assistantWorkspaceCandidate && !currentAssistant));
   const streaming = sessionStore((s) => s.streaming);

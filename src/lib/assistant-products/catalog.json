@@ -103,5 +103,7 @@
   "deviceUpdate": "检查当前版本、可用更新及下载状态",
   "deviceDownload": "下载已查到的更新版本 target",
   "deviceInstall": "打开指定版本 target 的安装页，重启交给桌面处理，结果查 deviceUpdate",
-  "deviceSettings": "打开设置子页 value（model、personalize、security、agent-mail、notify-channels、shortcuts、usage、data、general、archived、help、memory、personal-memory），不代表修改成功"
+  "deviceSettings": "打开设置子页 value（model、personalize、security、agent-mail、notify-channels、shortcuts、usage、data、general、archived、help、memory、personal-memory），不代表修改成功",
+  "sessionDelete": "删除本人空闲任务 target 及侧边聊天、草稿，不可撤销",
+  "sessionExpert": "为本人任务 target 绑定已安装专家 resourceId（专家名），不代表已经执行"
 }
