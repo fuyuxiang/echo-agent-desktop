@@ -28,6 +28,7 @@ export interface ProjectConversationProps {
   taskChatFilesEnabled?: boolean;
   echoCapabilities?: ProjectEchoCapabilities;
   publicSearch?: {host: string; revision: string};
+  expertAnalysisReview?: boolean;
   onRefreshEchoCapabilities?: () => void;
   messages: ProjectChatMessage[];
   members: ProjectChatAuthor[];
@@ -123,7 +124,7 @@ function messageSummary(message: ProjectChatMessage) {
   return summary.length > 160 ? `${Array.from(summary).slice(0, 140).join("")}…` : summary;
 }
 
-export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnabled, taskChatFilesEnabled, echoCapabilities, publicSearch, onRefreshEchoCapabilities, messages, members, memberDetails, currentUserId, visibilityLabel, canSend, canModerate, draft,
+export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnabled, taskChatFilesEnabled, echoCapabilities, publicSearch, expertAnalysisReview, onRefreshEchoCapabilities, messages, members, memberDetails, currentUserId, visibilityLabel, canSend, canModerate, draft,
   onPlanTasks, assignmentCard, assignmentSourceId, decisionSuggestion, taskOptions = [], renderTaskCard, mentionRequest, onMentionHandled,
   composition, onDraftChange, onCompositionChange, onSend, onAddFiles, selectedAttachments = [], onRemoveAttachment, onOpenAttachment,
   onOpenReference, onProposeDecision, onSchedule, onCreateTask, onExecuteMessage, onSendForExecution, onEditMessage, onRetractMessage, onOpenTask, onOpenMessage, focusMessageId, loading, error, onRetry,
@@ -480,6 +481,14 @@ export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnable
   const showExecution = onSendForExecution && mentionsEcho;
   const canSelectTaskFiles = (message: ProjectChatMessage) => taskChatFilesEnabled && !!message.files?.length &&
     message.author.kind === "human" && message.author.id === currentUserId && !!message.revision;
+  const reviewExpert = sharedProjectId && expertAnalysisReview && currentUserId && echo.gatewayRevision &&
+    replyingTo?.author.kind === "echo" && replyingTo.attachmentAnalysis && !replyingTo.retracted && replyingTo.revision &&
+    replyingTo.replyTo && history.get(replyingTo.replyTo)?.author.id === currentUserId &&
+    !groupFiles.length && !selectedAttachments.length && !taskIds.length && draftRecipients.length === 1
+    ? recipients.find(member => member.kind === "expert" && member.id === draftRecipients[0]) : undefined;
+  const reviewKey = reviewExpert && JSON.stringify([scope, currentUserId, reviewExpert.id, replyingTo?.id, replyingTo?.revision, echo.gatewayRevision]);
+  const [reviewConsent, setReviewConsent] = useState<string>();
+  useEffect(() => setReviewConsent(old => old === reviewKey ? old : undefined), [reviewKey]);
   const searchTarget = mentionsEcho && draftRecipients.length === 1 && !planning && canSend
     ? sharedProjectId ? echo.enabled && publicSearch?.revision ? publicSearch : undefined
       : {host:"Bing / DuckDuckGo", revision:"local"} : undefined;
@@ -517,6 +526,10 @@ export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnable
         await onPlanTasks(sources, outgoing);
       } else {
         if (echo.error) throw new Error(echo.error);
+        if (reviewKey && reviewConsent === reviewKey && replyingTo?.revision && echo.gatewayRevision &&
+          mentionIds.length === 1 && mentionIds[0] === reviewExpert?.id) {
+          outgoing.reviewInput = { revision:replyingTo.revision, gatewayRevision:echo.gatewayRevision };
+        }
         if (keywords !== undefined && keywords.trim().length < 2) throw new Error("请填写可公开的搜索词，或关闭公开搜索。");
         if (keywords && !sharedProjectId && mentionIds.length === 1 && mentionIds[0] === "echo") outgoing.publicKeywords = keywords.trim();
         if (echo.enabled && echo.gatewayRevision !== undefined && mentionIds.includes("echo")) {
@@ -527,7 +540,7 @@ export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnable
           }
         }
         await onSend(outgoing);
-        if (mounted.current && contextRef.current === scope) setSearch(undefined);
+        if (mounted.current && contextRef.current === scope) { setSearch(undefined); setReviewConsent(undefined); }
       }
       if (outgoing.pendingFileIds) removeChatFiles(fileScope, outgoing.pendingFileIds);
       if (fileDraft.reply || fileDraft.full) updateChatFileDraft(fileScope, { reply: undefined, full: undefined });
@@ -769,6 +782,11 @@ export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnable
         </div>}
         {(groupFiles.length > 0 || !!replyingTo?.files?.length) &&
           <ChatFileDrafts selection={echo} scope={fileScope} pending={pending} preview={preview} />}
+        {reviewKey && <label className="project-conversation__status">
+          <input type="checkbox" checked={reviewConsent === reviewKey} disabled={pending}
+            onChange={event => setReviewConsent(event.currentTarget.checked ? reviewKey : undefined)} />
+          请{reviewExpert?.name}核对这条分析文字（不含原附件）
+        </label>}
         {keywords !== undefined && searchScope && <div className="project-public-search">
           <input aria-label="公开搜索词" maxLength={100} autoComplete="off" disabled={pending}
             value={keywords} placeholder="仅填写可以公开的关键词" onChange={event => setSearch({scope:searchScope, value:event.currentTarget.value})} />
