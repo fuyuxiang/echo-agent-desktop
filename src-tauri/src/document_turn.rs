@@ -366,7 +366,19 @@ impl Request {
                 )
                 .await
                 {
-                    Ok(images) if images.len() == pages.len() => {
+                    Ok(images)
+                        if images.len() == pages.len()
+                            || (word
+                                && !images.is_empty()
+                                && images.len() < pages.len()
+                                && pages.iter().copied().eq(1..=pages.len() as u32)) =>
+                    {
+                        if images.len() < pages.len() {
+                            reading.notices.push(format!(
+                                "本次转换仅有 {} 页，未读取不存在的页码。",
+                                images.len()
+                            ));
+                        }
                         for (page, image) in pages.iter().zip(images) {
                             data.labels
                                 .push(format!("D{}-P{page} 第 {page} 页整图", i + 1));

@@ -277,6 +277,13 @@ mod isolated {
             let extracted = read(&work.join("pages.txt"), 3 * MIB)?;
             let body = std::str::from_utf8(&extracted).map_err(|_| io::ErrorKind::InvalidData)?;
             let count = body.matches('\x0c').count() as u32;
+            // For a Word preview the final page count only becomes known after conversion.
+            // Truncate a prefix to that count. Never substitute a page for a missing selection.
+            let pages = if kind == "docx" && pages.iter().copied().eq(1..=pages.len() as u32) {
+                &pages[..pages.len().min(count as usize)]
+            } else {
+                pages
+            };
             require(count > 0 && pages.iter().all(|p| *p <= count))?;
             if kind == "docx" {
                 require(same_word_pages(text.unwrap_or_default(), body))?;
@@ -375,6 +382,20 @@ mod isolated {
                 .await
                 .expect("sanitized Word page");
             assert_eq!(pages.len(), 1);
+            let first_pages = run(
+                root,
+                &doc,
+                "docx",
+                &[1, 2, 3],
+                None,
+                Some("FIRST\x0cSECOND"),
+            )
+            .await
+            .expect("Word prefix shorter than the image budget");
+            assert_eq!(first_pages.len(), 2);
+            assert!(run(root, &doc, "docx", &[3], None, Some("FIRST\x0cSECOND"))
+                .await
+                .is_err());
             assert!(run(root, &doc, "docx", &[1], None, Some("FIRSTSECRET"))
                 .await
                 .is_err());
