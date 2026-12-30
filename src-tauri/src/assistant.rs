@@ -2594,6 +2594,7 @@ async fn dispatch(
                 None,
                 None,
                 None,
+                None,
             )
             .await;
             if let Err(error) = result {
@@ -2614,7 +2615,7 @@ async fn dispatch(
         };
         return Ok(format!(
             "已向{label}提交任务 #{}。{input_receipt}{follow_up}",
-            crate::weixin::short_id(&target)
+            crate::weixin::short_id(target)
         ));
     }
     Ok(format!(
