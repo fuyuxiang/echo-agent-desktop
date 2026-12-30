@@ -63,11 +63,7 @@ export type EchoInput =
   | { source: "upload"; index: number }
   | { source: "reply"; messageId: string; revision: number; fileId: string };
 
-export interface ProjectChatDraft {
-  publicKeywords?: string;
-  localVision?: {modelId:string; revision:string; assetIds:string[]};
-  reviewInput?: { revision:number; gatewayRevision:number };
-  echoRequest?: {
+export interface LegacyDocumentRequest {
     version: 1;
     gatewayRevision: number;
     intent: "auto" | "answer";
@@ -76,7 +72,28 @@ export interface ProjectChatDraft {
     coverage: "question" | "full";
     publicSearch: "off" | "policy";
     search?: { keywords: string; revision: string };
-  };
+}
+
+export type DocumentMode = "auto" | "text" | "layout";
+export interface DocumentTransfer {
+  index: number;
+  recipient: "main" | "vision" | "ocr";
+  forms: ("text" | "embeddedImage" | "pageImage" | "scopedPdf")[];
+  pages?: number[];
+}
+export interface DocumentRequest extends Omit<LegacyDocumentRequest,"version"> {
+  version: 2;
+  policyRevision: number;
+  capabilityRevision: string;
+  documentMode: DocumentMode;
+  allowedTransfers: DocumentTransfer[];
+}
+
+export interface ProjectChatDraft {
+  publicKeywords?: string;
+  localVision?: {modelId:string; revision:string; assetIds:string[]};
+  reviewInput?: { revision:number; gatewayRevision:number };
+  echoRequest?: LegacyDocumentRequest | DocumentRequest;
   collaborate?: boolean;
   text: string;
   mentionIds: string[];
