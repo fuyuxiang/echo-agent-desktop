@@ -1,0 +1,21 @@
+{
+  "createProject": "新建本机项目，name 名称、text 目标",
+  "createTeamProject": "新建共享项目，name 名称、text 目标",
+  "projectDetails": "查看项目成员、任务、决定、文档与版本",
+  "renameProject": "改名为 name",
+  "projectGoal": "设置项目目标 text",
+  "deleteProject": "删除指定项目",
+  "projectTask": "新建本机待办，name 标题、text 说明",
+  "sharedTask": "仅明确要求共享时创建团队任务，name 标题、text 说明，可选 memberId 负责人",
+  "claimTask": "接手团队任务 target",
+  "taskStatus": "变更任务 target，value 为 pending/in_progress/paused/completed（本机）或 pending/in_progress/blocked/review（团队）",
+  "assignTask": "分配团队任务 target 给 memberId",
+  "acceptDelivery": "验收任务 target 的交付 resourceId",
+  "returnDelivery": "退回任务 target 的交付 resourceId，text 原因",
+  "publishDelivery": "发布任务 target 的已验收版本 resourceId 到团队",
+  "projectDecision": "新增或修订决定，text 内容，可选 target 原决定编号",
+  "retireDecision": "停用决定 target",
+  "inviteMember": "邀请准确用户名 name，value 为 viewer/collaborator/admin",
+  "changeRole": "更改 memberId 的项目角色 value",
+  "removeMember": "移除成员 memberId"
+}

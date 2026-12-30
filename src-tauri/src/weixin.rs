@@ -803,6 +803,10 @@ pub(crate) fn request_handoff(
     if PromptAuthorization::from_binding(&binding).assistant_audience() != audience {
         return Err("微信绑定或授权已变化".into());
     }
+    if files.is_empty() {
+        let text = format!("{title}\n{detail}\n\n回复“确认助理 {id}”执行，或“拒绝助理 {id}”取消。");
+        return queue_text(&binding, &text, Some(session), None);
+    }
     let list = files
         .iter()
         .enumerate()

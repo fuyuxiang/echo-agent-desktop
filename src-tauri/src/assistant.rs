@@ -3,6 +3,7 @@
 mod chat_history;
 mod handoff;
 mod legacy_chat;
+pub(crate) mod product;
 mod project_dispatch;
 mod project_query;
 
@@ -1410,6 +1411,9 @@ async fn checked_task(
     tag = "kind"
 )]
 enum Action {
+    Product {
+        operation: Box<product::Operation>,
+    },
     New {
         #[serde(default)]
         cwd: String,
@@ -1603,6 +1607,7 @@ pub(crate) struct ActionView {
     status: &'static str,
     target: Option<String>,
     files: Vec<String>,
+    product: bool,
 }
 
 #[tauri::command]
@@ -1651,6 +1656,7 @@ pub(crate) async fn assistant_actions(
                 ),
             };
             ActionView {
+                product: status == "pending" && matches!(item.action, Action::Product { .. }),
                 files: item
                     .handoff
                     .as_ref()
@@ -1669,17 +1675,19 @@ pub(crate) async fn assistant_actions(
 
 fn expired(action: &Proposal) -> bool {
     matches!(action.progress, ActionProgress::Pending)
-        && (action.handoff.as_ref().is_some_and(|handoff| {
-            handoff
-                .files(
-                    &action.session_id,
-                    action.audience.as_deref().unwrap_or("local"),
-                )
-                .is_err()
-        }) || chrono::Utc::now()
-            .timestamp()
-            .saturating_sub(action.created_at)
-            > 30 * 60)
+        && (matches!(&action.action, Action::Product{operation} if !operation.current())
+            || action.handoff.as_ref().is_some_and(|handoff| {
+                handoff
+                    .files(
+                        &action.session_id,
+                        action.audience.as_deref().unwrap_or("local"),
+                    )
+                    .is_err()
+            })
+            || chrono::Utc::now()
+                .timestamp()
+                .saturating_sub(action.created_at)
+                > 30 * 60)
 }
 
 fn propose(
@@ -1694,14 +1702,16 @@ fn propose(
     let session_id = scope.session_id.clone().ok_or("助理会话尚未就绪")?;
     update(|store| {
         store.actions.retain(|action| !expired(action));
-        if handoff.is_some()
+        if (handoff.is_some() || matches!(action, Action::Product { .. }))
             && store.actions.iter().any(|previous| {
                 previous.session_id == session_id
-                    && previous.handoff.is_some()
+                    && previous.audience.as_deref().unwrap_or("local") == scope.audience
+                    && (previous.handoff.is_some()
+                        || matches!(previous.action, Action::Product { .. }))
                     && matches!(previous.progress, ActionProgress::Pending)
             })
         {
-            return Err("本轮已有附件交办等待本人确认，请勿重复发起".into());
+            return Err("已有操作等待本人确认，请先处理原申请".into());
         }
         if let Some(previous) = store.actions.iter().find(|previous| {
             previous.session_id == session_id
@@ -2062,6 +2072,7 @@ async fn execute_action(
         )?;
     }
     match action {
+        Action::Product { operation } => product::apply(app, scope, *operation).await,
         Action::New {
             cwd,
             text,
@@ -2583,6 +2594,7 @@ pub(crate) fn tools() -> Vec<Value> {
         })
     };
     vec![
+        product::tool(),
         schema(
             "assistant_preferences",
             "Read, update or reset persistent user preferences shared by desktop and WeChat. Use appendInstruction or removeInstruction with the instruction field for individual standing instructions. Update only when the user explicitly asks for an ongoing change. Use empty text to clear name, nickname or instructions. Apply a one-time style request to the current reply. Set proactive to followed when the user only wants explicitly followed items, or off when the user asks to stop proactive messages.",
@@ -2661,6 +2673,7 @@ pub(crate) async fn call_tool(
         return Err("微信或组织项目范围已变化".into());
     }
     match name {
+        "assistant_product" => product::call(app, &scope, origin_prompt, args).await,
         "assistant_preferences" => {
             let request = serde_json::from_value::<PreferenceRequest>(args.clone())
                 .map_err(|error| format!("偏好参数无效：{error}"))?;
@@ -2783,6 +2796,7 @@ async fn action_details(
     project: Option<&project_dispatch::Destination>,
 ) -> Result<(String, String), String> {
     let (verb, target, detail) = match action {
+        Action::Product { .. } => return Err("请通过专用助理操作工具发起确认".into()),
         Action::New { cwd, text, .. } => {
             if text.trim().is_empty() || text.len() > 32_000 || cwd.len() > 4096 {
                 return Err("任务内容或工作区无效".into());
@@ -3671,6 +3685,7 @@ pub(crate) fn turn_lock(session_id: &str) -> std::sync::Arc<tokio::sync::Mutex<(
 struct LivePrompts {
     posted: std::collections::HashMap<String, Uuid>,
     file_creations: std::collections::HashMap<String, Vec<&'static str>>,
+    account_generations: HashMap<String, u64>,
     weixin_audience: Option<String>,
     projects: Vec<project_dispatch::Destination>,
     active: Option<String>,
@@ -3690,6 +3705,7 @@ impl LivePrompts {
 
     fn settle(&mut self, prompt: &str, status: &'static str) -> Option<&'static str> {
         self.posted.remove(prompt)?;
+        self.account_generations.remove(prompt);
         self.file_creations.remove(prompt);
         if self.active.as_deref() == Some(prompt) {
             self.projects.clear();
@@ -3827,6 +3843,8 @@ pub(crate) fn post_prompt<T>(
     live.weixin_audience = weixin_audience;
     live.posted.insert(prompt.into(), token);
     if let Some(request) = assistant_request {
+        live.account_generations
+            .insert(prompt.into(), crate::org::knowledge_account_generation());
         let formats = requested_creation_formats(request);
         if !formats.is_empty() {
             live.file_creations.insert(prompt.into(), formats);
@@ -3839,6 +3857,7 @@ pub(crate) fn post_prompt<T>(
         Err(error) => {
             live.posted.remove(prompt);
             live.file_creations.remove(prompt);
+            live.account_generations.remove(prompt);
             if live.posted.is_empty() {
                 running.remove(session_id);
             }

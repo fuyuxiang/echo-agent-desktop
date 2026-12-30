@@ -10,6 +10,7 @@ pub fn allowed(name: &str) -> bool {
             | "echoagent-office__office_verify"
             | "echoagent-office__office_document_read"
             | "echoagent-office__office_document_update"
+            | "echoagent-office__assistant_product"
             | "echoagent-office__assistant_preferences"
             | "echoagent-office__assistant_tasks"
             | "echoagent-office__assistant_task_action"

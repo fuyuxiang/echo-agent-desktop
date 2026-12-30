@@ -61,3 +61,17 @@ it("离开助理时到达的交办只在回到原会话后读取", async () => {
   expect(screen.queryByRole("checkbox", { name: /报告.txt/ })).toBeNull();
   expect(invoke).not.toHaveBeenCalledWith("assistant_resolve_action", expect.anything());
 });
+
+it("展示已核对的产品操作，拒绝时不会用附件或工具权限代替确认", async () => {
+  const product = { ...request, product: true, files: [], title: "发布验收成果", detail: "团队项目《周报》\n月报.pptx V3\n全部项目成员可见" };
+  vi.mocked(invoke).mockImplementation(async command => command === "assistant_actions" ? [product] : null);
+  render(<Assistant />);
+  await act(async () => receive.get("assistant://handoff")?.({ payload: "s" }));
+  expect(await screen.findByText("发布验收成果")).toBeVisible();
+  expect(screen.getByText(/月报.pptx V3/)).toBeVisible();
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "取消操作" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("assistant_resolve_action", {
+    sessionId: "s", id: product.id, approve: false,
+  }));
+});

@@ -14,7 +14,7 @@ pub(super) struct Destination {
     pub writable: bool,
 }
 
-fn lookup(catalog: &[Destination], id: &str) -> Result<Destination, String> {
+fn find(catalog: &[Destination], id: &str) -> Result<Destination, String> {
     let mut matches = catalog.iter().filter(|entry| entry.id == id);
     let project = matches
         .next()
@@ -22,16 +22,24 @@ fn lookup(catalog: &[Destination], id: &str) -> Result<Destination, String> {
     if matches.next().is_some() {
         return Err("项目编号不唯一，请先核对目标项目".into());
     }
-    if !project.writable {
-        return Err("当前项目只读或无法确认执行权限，任务未创建".into());
-    }
     Ok(project.clone())
 }
 
+fn require_writable(project: Destination) -> Result<Destination, String> {
+    if !project.writable {
+        return Err("当前项目只读或无法确认执行权限，任务未创建".into());
+    }
+    Ok(project)
+}
+
 pub(super) fn selected(session_id: &str, id: &str) -> Result<Destination, String> {
+    require_writable(for_operation(session_id, id)?)
+}
+
+pub(super) fn for_operation(session_id: &str, id: &str) -> Result<Destination, String> {
     let running = RUNNING.get_or_init(Default::default).lock().unwrap();
     let live = running.get(session_id).ok_or("当前回合已结束")?;
-    let target = lookup(&live.projects, id)?;
+    let target = find(&live.projects, id)?;
     if live
         .projects
         .iter()
@@ -173,6 +181,7 @@ mod tests {
             ..local.clone()
         };
         let catalog = [local.clone(), team.clone()];
+        let lookup = |items: &[Destination], id: &str| find(items, id).and_then(require_writable);
         assert!(lookup(&catalog, "月报").is_err());
         assert!(lookup(&catalog, "missing").is_err());
         assert_eq!(

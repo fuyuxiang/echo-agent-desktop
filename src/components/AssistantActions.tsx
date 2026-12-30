@@ -4,8 +4,9 @@ import {
   Pencil, QrCode, RefreshCw, Settings, Unlink, X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { assistantHandoffs, resolveAssistantHandoff, type AssistantHandoff, type AssistantPreferences } from "@/lib/assistant-client";
+import { assistantHandoffs, resolveAssistantHandoff, resolveAssistantProduct, type AssistantHandoff, type AssistantPreferences } from "@/lib/assistant-client";
 import { weixinDisconnect, weixinStatus, type WeixinStatus } from "@/lib/weixin-client";
+import type { Navigation } from "@/lib/assistant-products";
 import { ActionMenu, ActionMenuItem } from "./ActionMenu";
 import { useAppDialog } from "./AppDialog";
 import { AssistantPreferencesDialog } from "./AssistantPreferencesDialog";
@@ -15,15 +16,25 @@ import { Dialog, DialogContent, DialogFooter, DialogTitle } from "./ui/dialog";
 
 function HandoffDialog({ request, resolve }: {
   request: AssistantHandoff;
-  resolve: (selection: number[]) => Promise<void>;
+  resolve: (selection: number[] | boolean) => Promise<void>;
 }) {
   const [selection, setSelection] = useState<number[]>([]);
   const [busy, setBusy] = useState(false);
-  const submit = (indices: number[]) => {
+  const submit = (indices: number[] | boolean) => {
     if (busy) return;
     setBusy(true);
     void resolve(indices).finally(() => setBusy(false));
   };
+  if (request.product) return <Dialog open onOpenChange={open => { if (!open) submit(false); }}>
+    <DialogContent showCloseButton={false} className="max-h-[85vh] overflow-auto">
+      <DialogTitle>{request.title}</DialogTitle>
+      <p className="whitespace-pre-wrap break-words">{request.detail}</p>
+      <DialogFooter>
+        <Button disabled={busy} onClick={() => submit(false)}>取消操作</Button>
+        <Button variant="primary" loading={busy} onClick={() => submit(true)}>确认操作</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>;
   return <Dialog open onOpenChange={open => { if (!open) submit([]); }}>
     <DialogContent showCloseButton={false} className="max-h-[85vh] overflow-auto">
       <DialogTitle>{request.title} · 选择交办附件</DialogTitle>
@@ -141,7 +152,16 @@ function WeixinNotice({ notice, open, dismiss }: {
 }
 
 export function useAssistantActions(scope: string | null, name: string,
-  onSaved: (preferences: AssistantPreferences) => void, showToast: (text: string) => void) {
+  onSaved: (preferences: AssistantPreferences) => void, showToast: (text: string) => void, navigation?: Navigation) {
+  const navigationRef = useRef(navigation);
+  navigationRef.current = navigation;
+  useEffect(() => {
+    const listener = listen<string>("assistant://product", ({ payload }) => {
+      void import("@/lib/assistant-products").then(({ processTicket }) => processTicket(payload, navigationRef.current))
+        .catch(() => showToast("无法返回助理操作结果，请核对目标状态。"));
+    }).catch(() => undefined);
+    return () => { void listener.then(stop => stop?.()); };
+  }, [showToast]);
   const [status, setStatus] = useState<WeixinStatus | null>();
   const [mode, setMode] = useState<Mode>();
   const [notice, setNotice] = useState<Notice>();
@@ -295,7 +315,9 @@ export function useAssistantActions(scope: string | null, name: string,
       {dialog}
       {handoff && !mode && !dialog && <HandoffDialog key={handoff.id} request={handoff} resolve={async selection => {
         try {
-          showToast(await resolveAssistantHandoff(scope, handoff.id, selection));
+          showToast(typeof selection === "boolean"
+            ? await resolveAssistantProduct(scope, handoff.id, selection)
+            : await resolveAssistantHandoff(scope, handoff.id, selection));
         } catch (error) {
           showToast(String(error));
         } finally {

@@ -60,8 +60,11 @@ export interface AssistantHandoff {
   title: string;
   detail: string;
   files: string[];
+  product?: boolean;
 }
 export const assistantHandoffs = async (sessionId: string) =>
-  (await invoke<AssistantHandoff[]>("assistant_actions", { sessionId })).filter(item => item.files?.length);
+  (await invoke<AssistantHandoff[]>("assistant_actions", { sessionId })).filter(item => item.files?.length || item.product);
 export const resolveAssistantHandoff = (sessionId: string, id: string, attachmentIndices: number[]) =>
   invoke<string>("assistant_resolve_action", { sessionId, id, approve: attachmentIndices.length > 0, attachmentIndices });
+export const resolveAssistantProduct = (sessionId: string, id: string, approve: boolean) =>
+  invoke<string>("assistant_resolve_action", { sessionId, id, approve });
