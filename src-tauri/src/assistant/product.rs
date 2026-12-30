@@ -149,12 +149,29 @@ pub(crate) async fn assistant_product_authorize(
     if window.label() != "main" {
         return Err("仅限主窗口".into());
     }
-    let (session, audience) = {
+    let (session, audience, request) = {
         let entries = pending().lock().unwrap();
         let item = entries.get(&id).ok_or("助理操作已结束")?;
-        (item.session.clone(), item.audience.clone())
+        (
+            item.session.clone(),
+            item.audience.clone(),
+            item.op.request.clone(),
+        )
     };
     check_send_access(&app, &session, Some(&audience)).await?;
+    if request["operation"]
+        .as_str()
+        .is_some_and(|name| name.starts_with("session"))
+    {
+        let scope = conversation_for_operation(&session, Some(&audience))?;
+        let id = input(&request, "target", 256)?;
+        target_task(&app, &scope, &id).await?;
+        if crate::org::project_binding(&id)?.is_some()
+            || (preview.is_some() && has_live_prompt(&id))
+        {
+            return Err("请使用本人空闲的非组织任务".into());
+        }
+    }
     let mut entries = pending().lock().unwrap();
     let item = entries.get_mut(&id).ok_or("助理操作已结束")?;
     if !item.op.current()
