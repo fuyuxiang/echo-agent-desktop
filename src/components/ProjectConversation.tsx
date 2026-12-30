@@ -544,6 +544,7 @@ export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnable
         if (keywords && !sharedProjectId && mentionIds.length === 1 && mentionIds[0] === "echo") outgoing.publicKeywords = keywords.trim();
         if (echo.enabled && echo.gatewayRevision !== undefined && mentionIds.includes("echo")) {
           outgoing.echoRequest = { version: 1, gatewayRevision: echo.gatewayRevision, intent: "auto", inputs: echo.inputs, coverage: echo.full ? "full" : "question", publicSearch: "off" };
+          if (echo.ocrFallbackHost) outgoing.echoRequest.ocrFallbackHost = echo.ocrFallbackHost;
           if (keywords && publicSearch && sharedProjectId) {
             outgoing.echoRequest.publicSearch = "policy";
             outgoing.echoRequest.search = {keywords:keywords.trim(), revision:publicSearch.revision};

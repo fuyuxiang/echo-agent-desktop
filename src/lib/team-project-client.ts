@@ -30,6 +30,7 @@ export const TEAM_TASK_LABELS: Record<TeamTaskStatus, string> = { pending: "å¾…å
 export interface ProjectReadState { unreadCount: number; lastReadSequence: number; latestSequence: number }
 export interface TeamProject extends Partial<ProjectReadState> { syncWarning?: string; id: string; name: string; goal: string; scopeId: string; ownerId: string; revision: number; updatedAt: number; role: ProjectRole }
 export interface ProjectConversationSettings {
+  inputServices?: { chat?: string; vision?: string; ocr?: string; analysis: boolean; documents: boolean };
   publicSearch?: { host: string; revision: string };
   modelId: string | null;
   activeModelId: string | null;
@@ -53,6 +54,7 @@ export interface ProjectEchoCapabilities {
   projectEchoAnalysis?: boolean;
   projectEchoRevision?: number;
   projectEchoDocuments?: boolean;
+  projectEchoOcrFallback?: string;
   projectEchoVision?: "vision" | "ocr" | "none";
 }
 export interface ProjectCollaborationCapabilities extends ProjectWorkflowFeatures, ProjectEchoCapabilities { automaticProjectMemory?: boolean; taskIdentity?: boolean; projectComments?: boolean; decisionRevisions?: boolean; projectDeletion?: boolean; projectConversation?: boolean; projectChatFiles?: boolean; projectConversationSettings?: boolean; projectUnread?: boolean; version: number; memberSearch: boolean; memberRoles: boolean; idempotentCreate: boolean }
@@ -118,6 +120,8 @@ export async function projectCollaborationCapabilities(operation = captureTeamPr
     }
     const revision = value.projectEchoRevision;
     if (revision !== undefined && Number.isSafeInteger(revision) && revision > 0) capabilities.projectEchoRevision = revision;
+    const host = value.projectEchoOcrFallback;
+    if (typeof host === "string" && /^[a-z0-9.:[\]-]{1,300}$/i.test(host)) capabilities.projectEchoOcrFallback = host;
     const vision = value.projectEchoVision;
     if (vision === "vision" || vision === "ocr" || vision === "none") capabilities.projectEchoVision = vision;
     return capabilities;

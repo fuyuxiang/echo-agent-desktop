@@ -184,6 +184,23 @@ it("不授权其他成员的群文件，原消息版本变化时保留草稿并�
   })));
 });
 
+it("勾选补识别才授权独立 OCR 服务，换接收方后重新确认", async () => {
+  const onSend = vi.fn();
+  const props = (host: string) => ({...echo, echoCapabilities:{...echo.echoCapabilities, projectEchoOcrFallback:host}, onSend});
+  const v = render(view(props("first.example")));
+  fireEvent.drop(screen.getByRole("region", {name:"项目消息记录"}), {dataTransfer:{files:[png]}});
+  const consent = await screen.findByRole("checkbox", {name:/first.example/});
+  expect(consent).not.toBeChecked();
+  fireEvent.click(consent);
+  v.rerender(view(props("second.example")));
+  const second = screen.getByRole("checkbox", {name:/second.example/});
+  expect(second).not.toBeChecked();
+  fireEvent.click(second);
+  fireEvent.click(sendButton());
+  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+  expect(onSend.mock.calls[0][0].echoRequest.ocrFallbackHost).toBe("second.example");
+});
+
 it("只启用 OCR 时说明限制，文档仅分享，取消后的选择关闭群面板再打开仍生效", async () => {
   const onSend = vi.fn();
   const props = {...echo, echoCapabilities:{ projectEchoAnalysis:true, projectEchoRevision:8, projectEchoVision:"ocr" as const }, onSend};

@@ -69,6 +69,7 @@ export function ProjectConversationSettingsDialog({ projectId, scope, group, onC
     } finally { if (alive.current) setBusy(false); }
   };
 
+  const services = original?.inputServices;
   const toggleScope = (id: string) => setScopeIds(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id]);
   const unavailable = scopeIds.filter(id => !original?.scopeOptions.some(option => option.id === id));
   return <><div className="modal-overlay" onClick={requestClose}>
@@ -107,6 +108,11 @@ export function ProjectConversationSettingsDialog({ projectId, scope, group, onC
             </Select>
             <small>{group ? "Echo 和项目专家在群里回复时会使用这个模型。" : `Echo、项目专家和组织端项目问答使用此模型。当前使用 ${projectConversationModelLabel(original)}。`}</small>
           </label>
+          {services && <div className="project-settings-field">组织接收服务
+            <small>对话 {services.chat ?? "未配置"}。{services.analysis
+              ? `识图 ${services.vision ?? "未配置"}，独立 OCR ${services.ocr ?? "未配置"}，文档分析${services.documents ? "已开启" : "已关闭"}。`
+              : "组织已关闭附件分析。"}群内问答不会自动执行任务。以上为配置状态，未实测。</small>
+          </div>}
           <div className="project-settings-field">公开搜索
             <small>{original.publicSearch
               ? `搜索服务由组织指定为 ${original.publicSearch.host}，仅发送你在群里单独填写的公开搜索词。`

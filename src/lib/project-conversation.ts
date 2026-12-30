@@ -72,6 +72,7 @@ export interface ProjectChatDraft {
     gatewayRevision: number;
     intent: "auto" | "answer";
     inputs: EchoInput[];
+    ocrFallbackHost?: string;
     coverage: "question" | "full";
     publicSearch: "off" | "policy";
     search?: { keywords: string; revision: string };

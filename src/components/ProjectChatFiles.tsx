@@ -97,7 +97,13 @@ export function useChatEchoInputs(scope: string, draft: ChatFileDraft, addressed
     : inputs.length && selectedRevision !== gatewayRevision ? "组织模型配置已变化，请刷新分析能力并重新确认附件。"
     : inputs.length > 10 ? "一次最多交给 Echo 分析 10 个附件，请取消部分勾选。" : undefined;
   const hasDocuments = rows.some(row => row.checked && !row.file.mime.startsWith("image/"));
-  return { enabled, gatewayRevision, allowed, rows, inputs, error, vision: caps?.projectEchoVision, hasDocuments, full: hasDocuments && draft.full === true,
+  const fallbackHost = inputs.length && caps?.projectEchoVision === "vision" ? caps.projectEchoOcrFallback : undefined;
+  const consentKey = fallbackHost && JSON.stringify([scope, gatewayRevision, fallbackHost, inputs, rows.filter(r => r.checked).map(r => r.file.id)]);
+  const [consent, setConsent] = useState<string>();
+  useLayoutEffect(() => setConsent(undefined), [consentKey]);
+  return { fallbackHost, ocrFallbackHost: consent && consent === consentKey ? fallbackHost : undefined,
+    allowFallback: (value: boolean) => setConsent(value ? consentKey : undefined),
+    enabled, gatewayRevision, allowed, rows, inputs, error, vision: caps?.projectEchoVision, hasDocuments, full: hasDocuments && draft.full === true,
     restricted: enabled && !!reply?.files?.length && !source && !reply.retracted };
 }
 
@@ -112,6 +118,8 @@ export function ChatFileDrafts({ selection, scope, pending, preview }: {
         {images && vision === "ocr" && "图片仅识别文字。"}
         {rows.some(row => row.checked && row.file.mime === "image/gif") && "GIF 仅读取首帧。"}
         {full && "仅分析可读部分，未读内容会单独说明。"}</span>
+      {selection.fallbackHost && <label><input type="checkbox" checked={!!selection.ocrFallbackHost} disabled={pending}
+        onChange={event => selection.allowFallback(event.target.checked)} />识图结果为空时，允许 {selection.fallbackHost} 补充识别文字</label>}
       {hasDocuments && <label><input type="checkbox" checked={full} disabled={pending}
         onChange={event => updateChatFileDraft(scope, { full: event.target.checked })} />逐项分析</label>}
     </div>}

@@ -261,6 +261,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
   it.each(["group", "workbench"])("saves the shared model and scope through the %s entry", async entry => {
     login();
     let projectSettings: ProjectConversationSettings = {
+      inputServices: { analysis: true, chat: "chat.example", vision: "image.example", ocr: "ocr.example", documents: true },
       modelId: null, activeModelId: "default", modelOptions: [{ id: "default", label: "组织默认模型" }, { id: "review", label: "核验模型" }],
       scopeIds: [], scopeOptions: [{ id: "standards", name: "组织验收标准" }], revision: 1, canManage: true,
     };
@@ -293,6 +294,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
     }
     const dialog = await screen.findByRole("dialog", { name: entry === "workbench" ? "共享对话设置" : "群设置" });
     const model = await within(dialog).findByRole("combobox", { name: "共享对话模型" });
+    expect(within(dialog).getByText(/chat.example.*image.example.*ocr.example.*未实测/)).toBeVisible();
     expect(within(dialog).getByRole("checkbox", { name: /项目文档/ })).toBeChecked();
     await user.click(model);
     const menu = await screen.findByRole("listbox", { name: "共享对话模型" });
