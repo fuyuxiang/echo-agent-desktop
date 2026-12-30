@@ -1,5 +1,6 @@
 //! Bounded, tool-free requests for features that consume model text.
 use futures::StreamExt;
+pub(crate) mod document_file;
 pub(crate) mod media;
 
 const MAX_API_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
