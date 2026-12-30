@@ -892,23 +892,40 @@ pub(crate) fn team_execution_context(
     snapshot: &Value,
 ) -> Result<Option<(Value, String)>, String> {
     with_session_project(session, |local| {
-        let local = local?;
-        let row = session_conversation(local, session)?;
-        let origin = &row["originShared"];
-        if snapshot["id"] != binding.project_id
-            || origin["account"] != binding.account_id
-            || origin["projectId"] != binding.project_id
-            || origin["taskId"].as_str() != binding.task_id.as_deref()
-        {
-            return None;
-        }
-        let memory =
-            resolve_execution_memory(snapshot, &row["executionMemory"], Some(&binding.account_id));
-        let instructions = team_local_instructions(local, &binding.account_id, &binding.project_id)
-            .map(|text| format!("[本机项目指令]\n{text}\n"))
-            .unwrap_or_default();
-        Some((memory, instructions))
-    })
+        resolve_team_context(local, session, binding, snapshot)
+    })?
+}
+
+fn resolve_team_context(
+    local: Option<&Value>,
+    session: &str,
+    binding: &crate::org::ProjectSessionBinding,
+    snapshot: &Value,
+) -> Result<Option<(Value, String)>, String> {
+    // A team-only worker may have no local record. An invalidated binding must
+    // stop the caller before it also resolves automatic project memories.
+    let Some(local) = local else { return Ok(None) };
+    if snapshot["id"] != binding.project_id
+        || !maps_team_project(local, &binding.account_id, &binding.project_id)
+    {
+        return Err("团队项目关联已变化，请重新打开项目".into());
+    }
+    let Some(row) = session_conversation(local, session) else {
+        return Ok(None);
+    };
+    let origin = &row["originShared"];
+    if origin["account"] != binding.account_id
+        || origin["projectId"] != binding.project_id
+        || origin["taskId"].as_str() != binding.task_id.as_deref()
+    {
+        return Err("项目会话归属已变化，请重新打开项目".into());
+    }
+    let memory =
+        resolve_execution_memory(snapshot, &row["executionMemory"], Some(&binding.account_id));
+    let instructions = team_local_instructions(local, &binding.account_id, &binding.project_id)
+        .map(|text| format!("[本机项目指令]\n{text}\n"))
+        .unwrap_or_default();
+    Ok(Some((memory, instructions)))
 }
 
 pub(crate) fn session_prompt_context(session_id: &str) -> Result<Option<String>, String> {
@@ -2186,6 +2203,41 @@ mod tests {
         );
         project["deletedSharedProjects"] = json!({"a":"p"});
         assert_eq!(super::team_local_instructions(&project, "a", "p"), None);
+    }
+
+    #[test]
+    fn team_memory_rejects_replaced_or_removed_local_mapping() {
+        let binding = crate::org::ProjectSessionBinding {
+            account_id: "a".into(),
+            project_id: "team".into(),
+            task_id: None,
+        };
+        let snapshot = json!({"id":"team", "name":"123", "decisions":[
+            {"id":"d", "revision":1, "status":"active", "content":"TEAM_ONLY"}
+        ]});
+        let mut local = json!({
+            "id":"local", "name":"123", "cwd":"/workspace", "sharedProjects":{"a":"team"},
+            "conversations":[{"sessionId":"mine", "originShared":super::team_origin(&binding),
+                "executionMemory":{"account":"a", "projectId":"team", "decisions":[{"id":"d","revision":1}]}}]
+        });
+        let resolve = |project: Option<&serde_json::Value>| {
+            super::resolve_team_context(project, "mine", &binding, &snapshot)
+        };
+        assert_eq!(resolve(None).unwrap(), None);
+        let (memory, _) = resolve(Some(&local)).unwrap().unwrap();
+        assert_eq!(memory["confirmedDecisions"][0]["content"], "TEAM_ONLY");
+        local["sharedProjects"]["a"] = json!("other");
+        assert!(resolve(Some(&local)).is_err());
+        local["sharedProjects"] = json!({});
+        assert!(resolve(Some(&local)).is_err());
+        local["sharedProjects"]["a"] = json!("team");
+        local["deletedSharedProjects"] = json!({"a":"team"});
+        assert!(resolve(Some(&local)).is_err());
+        local["deletedSharedProjects"] = json!({});
+        local["conversations"][0]["originShared"]["account"] = json!("another");
+        assert!(resolve(Some(&local)).is_err());
+        local["conversations"] = json!([]);
+        assert_eq!(resolve(Some(&local)).unwrap(), None);
     }
 
     #[test]
