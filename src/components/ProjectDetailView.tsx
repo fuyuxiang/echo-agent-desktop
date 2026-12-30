@@ -1106,6 +1106,8 @@ export function ProjectDetailView({
       taskChatFilesEnabled={taskChatFilesEnabled}
       publicSearch={chatSharedId ? conversation.publicSearch : undefined}
       expertAnalysisReview={!!chatSharedId && conversation.expertAnalysisReview}
+      localVision={!chatSharedId && projectModelId && conversation.modelConfigRevision
+        ? { modelId:projectModelId, revision:conversation.modelConfigRevision } : undefined}
       onRefreshEchoCapabilities={chatSharedId ? () => setSupportAttempt(attempt => attempt + 1) : undefined}
       visibilityLabel={chatSharedId ? "消息对项目成员可见" : "消息仅自己可见"} canSend={canSendChat} draft={chatDraft}
       composition={readProjectChatComposition(composition, chatDraft)}

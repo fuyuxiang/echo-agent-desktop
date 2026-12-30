@@ -29,6 +29,7 @@ export interface ProjectConversationProps {
   echoCapabilities?: ProjectEchoCapabilities;
   publicSearch?: {host: string; revision: string};
   expertAnalysisReview?: boolean;
+  localVision?: {modelId:string; revision:string};
   onRefreshEchoCapabilities?: () => void;
   messages: ProjectChatMessage[];
   members: ProjectChatAuthor[];
@@ -124,7 +125,7 @@ function messageSummary(message: ProjectChatMessage) {
   return summary.length > 160 ? `${Array.from(summary).slice(0, 140).join("")}…` : summary;
 }
 
-export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnabled, taskChatFilesEnabled, echoCapabilities, publicSearch, expertAnalysisReview, onRefreshEchoCapabilities, messages, members, memberDetails, currentUserId, visibilityLabel, canSend, canModerate, draft,
+export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnabled, taskChatFilesEnabled, echoCapabilities, publicSearch, expertAnalysisReview, localVision, onRefreshEchoCapabilities, messages, members, memberDetails, currentUserId, visibilityLabel, canSend, canModerate, draft,
   onPlanTasks, assignmentCard, assignmentSourceId, decisionSuggestion, taskOptions = [], renderTaskCard, mentionRequest, onMentionHandled,
   composition, onDraftChange, onCompositionChange, onSend, onAddFiles, selectedAttachments = [], onRemoveAttachment, onOpenAttachment,
   onOpenReference, onProposeDecision, onSchedule, onCreateTask, onExecuteMessage, onSendForExecution, onEditMessage, onRetractMessage, onOpenTask, onOpenMessage, focusMessageId, loading, error, onRetry,
@@ -481,6 +482,12 @@ export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnable
   const showExecution = onSendForExecution && mentionsEcho;
   const canSelectTaskFiles = (message: ProjectChatMessage) => taskChatFilesEnabled && !!message.files?.length &&
     message.author.kind === "human" && message.author.id === currentUserId && !!message.revision;
+  const localImages = localVision && !sharedProjectId && mentionsEcho && draftRecipients.length === 1 && !planning
+    ? selectedAttachments.filter(file => /\.(?:png|jpe?g|webp)$/i.test(file.title)) : [];
+  const localKey = localImages.length ? JSON.stringify([scope, currentUserId, localVision, localImages.map(file => file.id)]) : "";
+  const [imageGrant, setImageGrant] = useState<{scope:string; ids:string[]}>();
+  const selectedImages = localKey && imageGrant?.scope === localKey ? imageGrant.ids : [];
+  useEffect(() => setImageGrant(old => old?.scope === localKey ? old : undefined), [localKey]);
   const reviewExpert = sharedProjectId && expertAnalysisReview && currentUserId && echo.gatewayRevision &&
     replyingTo?.author.kind === "echo" && replyingTo.attachmentAnalysis && !replyingTo.retracted && replyingTo.revision &&
     replyingTo.replyTo && history.get(replyingTo.replyTo)?.author.id === currentUserId &&
@@ -526,6 +533,9 @@ export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnable
         await onPlanTasks(sources, outgoing);
       } else {
         if (echo.error) throw new Error(echo.error);
+        if (!sharedProjectId && localVision && selectedImages.length && mentionIds.length === 1 && mentionIds[0] === "echo") {
+          outgoing.localVision = { ...localVision, assetIds: selectedImages };
+        }
         if (reviewKey && reviewConsent === reviewKey && replyingTo?.revision && echo.gatewayRevision &&
           mentionIds.length === 1 && mentionIds[0] === reviewExpert?.id) {
           outgoing.reviewInput = { revision:replyingTo.revision, gatewayRevision:echo.gatewayRevision };
@@ -540,7 +550,7 @@ export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnable
           }
         }
         await onSend(outgoing);
-        if (mounted.current && contextRef.current === scope) { setSearch(undefined); setReviewConsent(undefined); }
+        if (mounted.current && contextRef.current === scope) { setSearch(undefined); setReviewConsent(undefined); setImageGrant(undefined); }
       }
       if (outgoing.pendingFileIds) removeChatFiles(fileScope, outgoing.pendingFileIds);
       if (fileDraft.reply || fileDraft.full) updateChatFileDraft(fileScope, { reply: undefined, full: undefined });
@@ -782,6 +792,12 @@ export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnable
         </div>}
         {(groupFiles.length > 0 || !!replyingTo?.files?.length) &&
           <ChatFileDrafts selection={echo} scope={fileScope} pending={pending} preview={preview} />}
+        {localKey && <div className="project-public-search">
+          <small>选中的原图将发送给 {localVision?.modelId}。仅支持已确认识图的模型，合计最多 5 MiB。</small>
+          {localImages.map(file => <label key={file.id}><input type="checkbox" disabled={pending}
+            checked={selectedImages.includes(file.id)} onChange={event => setImageGrant({scope:localKey, ids:event.currentTarget.checked
+              ? [...selectedImages,file.id] : selectedImages.filter(id => id !== file.id)})} />识别 {file.title}</label>)}
+        </div>}
         {reviewKey && <label className="project-conversation__status">
           <input type="checkbox" checked={reviewConsent === reviewKey} disabled={pending}
             onChange={event => setReviewConsent(event.currentTarget.checked ? reviewKey : undefined)} />

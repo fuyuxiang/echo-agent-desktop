@@ -65,6 +65,7 @@ export type EchoInput =
 
 export interface ProjectChatDraft {
   publicKeywords?: string;
+  localVision?: {modelId:string; revision:string; assetIds:string[]};
   reviewInput?: { revision:number; gatewayRevision:number };
   echoRequest?: {
     version: 1;
@@ -121,6 +122,7 @@ export function sendLocalProjectConversation(projectId: string, message: Outgoin
 export interface ProjectConversationPage extends Partial<ProjectReadState> {
   publicSearch?: {host: string; revision: string};
   expertAnalysisReview?: boolean;
+  modelConfigRevision?: string;
   messages: ProjectChatMessage[];
   experts: ProjectChatExpert[];
   pendingReplies?: number;

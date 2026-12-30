@@ -11,6 +11,7 @@ use tauri::{AppHandle, Emitter, State};
 pub mod assignment;
 mod collaboration;
 mod public_search;
+mod vision;
 
 const ECHO: &str = "echo";
 const USER: &str = "self";
@@ -119,6 +120,8 @@ impl Expert {
 pub struct SendInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     public_keywords: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_vision: Option<vision::Selection>,
     #[serde(default)]
     collaborate: bool,
     client_request_id: String,
@@ -135,6 +138,8 @@ pub struct SendInput {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model_config_revision: Option<String>,
     messages: Vec<Message>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     missing_document_messages: Vec<String>,
@@ -748,6 +753,7 @@ fn read_page(connection: &Connection, before: Option<u64>) -> Result<Snapshot, S
         .collect::<Result<Vec<_>, _>>()
         .map_err(error)?;
     Ok(Snapshot {
+        model_config_revision: None,
         messages,
         missing_document_messages: Vec::new(),
         local_document_ids: None,
@@ -805,6 +811,7 @@ pub fn project_conversation_snapshot(
         .collect();
     local_ids.sort_unstable();
     snapshot.local_document_ids = Some(local_ids);
+    snapshot.model_config_revision = crate::providers::checked_model_config_revision().ok();
     Ok(snapshot)
 }
 
@@ -844,15 +851,32 @@ fn add_message(
             return Err("公开搜索仅可单独提及 Echo".into());
         }
     }
+    if let Some(mut selection) = input.local_vision.take() {
+        selection.check(
+            &input,
+            project["defaultModelId"].as_str().or(model_id.as_deref()),
+        )?;
+        selection.bind(project_id, project)?;
+        input.local_vision = Some(selection);
+    }
     let id = format!("msg-{}", input.client_request_id);
     let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(error)?;
     if let Some(existing) = read_message(&tx, &id)? {
-        let saved_search: Option<String> = tx.query_row(
-            "SELECT json_extract(input,'$.publicKeywords') FROM replies WHERE message_id=?1 AND json_valid(input)", [&id], |row| row.get(0)
-        ).optional().map_err(error)?.flatten();
-        if saved_search != input.public_keywords
+        let saved = tx
+            .query_row(
+                "SELECT input FROM replies WHERE message_id=?1",
+                [&id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(error)?
+            .map(|s| decode::<SendInput>(&s))
+            .transpose()?;
+        if saved.as_ref().and_then(|s| s.local_vision.as_ref()) != input.local_vision.as_ref()
+            || saved.as_ref().and_then(|s| s.public_keywords.as_ref())
+                != input.public_keywords.as_ref()
             || existing.text != input.text
             || existing.reply_to != input.reply_to
             || existing.mention_ids != input.mention_ids
@@ -2355,10 +2379,28 @@ struct ProjectModelCall<'a> {
 
 impl ProjectModelCall<'_> {
     async fn complete(&self, model_id: &str, system: &str, data: Value) -> Result<String, String> {
+        self.complete_with_images(model_id, system, data, &[], None)
+            .await
+    }
+
+    async fn complete_with_images(
+        &self,
+        model_id: &str,
+        system: &str,
+        data: Value,
+        images: &[crate::provider_text::media::Image],
+        selected_revision: Option<&str>,
+    ) -> Result<String, String> {
         let revision = crate::providers::model_config_revision();
-        let access = crate::providers::configured_model_access(model_id)?;
-        let result = crate::provider_text::complete_text_with_usage(
-            &self.client, &access, system, &data.to_string(), |usage| {
+        let access = match selected_revision {
+            Some(expected) if !images.is_empty() && expected == revision => {
+                crate::providers::project_vision_access(model_id, expected)?
+            }
+            None if images.is_empty() => crate::providers::configured_model_access(model_id)?,
+            _ => return Err("图片授权或模型配置已变化，请重新发送".into()),
+        };
+        let result = crate::provider_text::complete_with_images(
+            &self.client, &access, system, &data.to_string(), images, |usage| {
                 let input = usage["input_tokens"].as_u64().or_else(|| usage["prompt_tokens"].as_u64());
                 let output = usage["output_tokens"].as_u64().or_else(|| usage["completion_tokens"].as_u64());
                 if input.is_some() || output.is_some() {
@@ -2558,11 +2600,52 @@ async fn reply(
     } else {
         Vec::new()
     };
-    let mut context = tauri::async_runtime::spawn_blocking(move || {
-        make_context(&id, &source_copy, expert_replies)
-    })
-    .await
-    .map_err(|_| "读取项目证据失败")??;
+    let selection = job.input.local_vision.as_ref();
+    let mut images = Vec::new();
+    let mut context = if let Some(selected) = selection {
+        selected.check(&job.input, Some(&model_id))?;
+        if expert.is_some() || !explicit {
+            return Err("图片仅授权给 Echo".into());
+        }
+        let project = project_record(project_id)?;
+        let (media, mut evidence) = selected.read(project_id, &project)?;
+        images = media;
+        evidence.push(message_evidence(
+            source_copy.clone(),
+            &LocalEvidence::from_project(&project),
+        ));
+        // A screenshot alone is not permission to append unrelated files or recent history.
+        let mut scope = if source_copy.reply_to.is_none()
+            && source_copy.references.is_empty()
+            && source_copy
+                .attachments
+                .iter()
+                .all(|file| evidence.iter().any(|e| e.reference.id == file.id))
+        {
+            Context {
+                project_config: String::new(),
+                evidence: Vec::new(),
+                incomplete_documents: false,
+                private_sources: Vec::new(),
+                private_documents: HashSet::new(),
+            }
+        } else {
+            tauri::async_runtime::spawn_blocking(move || {
+                make_context(&id, &source_copy, expert_replies)
+            })
+            .await
+            .map_err(|_| "读取项目证据失败")??
+        };
+        evidence.append(&mut scope.evidence);
+        scope.evidence = evidence;
+        scope
+    } else {
+        tauri::async_runtime::spawn_blocking(move || {
+            make_context(&id, &source_copy, expert_replies)
+        })
+        .await
+        .map_err(|_| "读取项目证据失败")??
+    };
     context.private_sources = memory
         .iter()
         .flat_map(|record| record.sources.iter().cloned())
@@ -2608,7 +2691,25 @@ async fn reply(
         require_pending_job(&connection, job)?;
         revalidate_evidence(&connection, project_id, &context)?;
     }
-    let result = model.complete(&model_id, system, data).await?;
+    let result = model
+        .complete_with_images(
+            &model_id,
+            system,
+            data,
+            &images,
+            selection.map(|s| s.revision.as_str()),
+        )
+        .await?;
+    if let Some(selected) = selection {
+        let project = project_record(project_id)?;
+        selected.check(
+            &job.input,
+            project["defaultModelId"]
+                .as_str()
+                .or(job.model_id.as_deref()),
+        )?;
+        selected.read(project_id, &project)?;
+    }
     let mut answer = answer_from_text(&result, explicit)?;
     if let Some(text) = answer.text.as_mut() {
         text.push_str(&search_sources);
@@ -2793,6 +2894,7 @@ mod tests {
             .unwrap();
         let mut draft = SendInput {
             public_keywords: None,
+            local_vision: None,
             collaborate: false,
             client_request_id: "ordinary".into(),
             text: "讨论分工".into(),
@@ -2887,6 +2989,7 @@ mod tests {
         }
         let draft = |client_request_id: &str, text: &str| SendInput {
             public_keywords: None,
+            local_vision: None,
             collaborate: false,
             client_request_id: client_request_id.into(),
             text: text.into(),
@@ -3022,6 +3125,7 @@ mod tests {
             &Value::Null,
             SendInput {
                 public_keywords: None,
+                local_vision: None,
                 collaborate: false,
                 client_request_id: "question".into(),
                 text: "总结资料".into(),
@@ -3162,6 +3266,7 @@ mod tests {
         for id in ["orphan", "bad", "good"] {
             let input = SendInput {
                 public_keywords: None,
+                local_vision: None,
                 collaborate: false,
                 client_request_id: id.into(),
                 text: "@Echo 核对".into(),
@@ -3207,6 +3312,7 @@ mod tests {
         let (dir, mut connection) = database();
         let input = SendInput {
             public_keywords: None,
+            local_vision: None,
             collaborate: false,
             client_request_id: "human-message".into(),
             text: "@Echo 依据是什么？".into(),
@@ -3244,6 +3350,7 @@ mod tests {
         let project = json!({"tasks":[{"id":"task-a","title":"验收交付"}]});
         let mut input = SendInput {
             public_keywords: None,
+            local_vision: None,
             collaborate: false,
             client_request_id: "publication".into(),
             text: String::new(),
@@ -3276,6 +3383,7 @@ mod tests {
         let (_dir, mut connection) = database();
         let input = SendInput {
             public_keywords: None,
+            local_vision: None,
             collaborate: false,
             client_request_id: "edit-source".into(),
             text: "旧验收范围".into(),
@@ -3351,6 +3459,7 @@ mod tests {
             &Value::Null,
             SendInput {
                 public_keywords: None,
+                local_vision: None,
                 collaborate: false,
                 client_request_id: "mirror-check".into(),
                 text: "私有聊天".into(),
