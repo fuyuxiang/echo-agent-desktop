@@ -208,6 +208,34 @@ mod isolated {
         Ok(buf)
     }
 
+    fn same_word_pages(source: &str, rendered: &str) -> bool {
+        let compact = |s: &str| s.split_whitespace().collect::<String>();
+        if compact(source) != compact(rendered) {
+            return false;
+        }
+        let Some(body) = rendered.strip_suffix('\x0c') else {
+            return false;
+        };
+        let mut pages = body.split('\x0c');
+        for part in source.split('\x0c') {
+            let length = compact(part).len();
+            let mut seen = 0;
+            loop {
+                let Some(page) = pages.next() else {
+                    return false;
+                };
+                seen += compact(page).len();
+                if seen >= length {
+                    break;
+                }
+            }
+            if seen != length {
+                return false;
+            }
+        }
+        true
+    }
+
     pub(super) async fn run(
         root: &Path,
         bytes: &[u8],
@@ -251,8 +279,7 @@ mod isolated {
             let count = body.matches('\x0c').count() as u32;
             require(count > 0 && pages.iter().all(|p| *p <= count))?;
             if kind == "docx" {
-                let normalized = |s: &str| s.split_whitespace().collect::<String>();
-                require(normalized(body) == normalized(text.unwrap_or_default()))?;
+                require(same_word_pages(text.unwrap_or_default(), body))?;
             } else if kind == "pptx" || visible_count.is_some() {
                 require(visible_count == Some(count))?;
             }
@@ -279,6 +306,13 @@ mod isolated {
     #[cfg(test)]
     mod tests {
         use super::*;
+        #[test]
+        fn respects_manual_breaks_even_when_all_visible_characters_match() {
+            assert!(same_word_pages("AB\x0cCD", "A\x0cB\x0cCD\x0c"));
+            assert!(!same_word_pages("AB\x0cCD", "ABC\x0cD\x0c"));
+            assert!(!same_word_pages("AB\x0cCD", "ABCD\x0c"));
+        }
+
         #[test]
         fn refuses_symlinks_and_oversized_output() {
             let dir = tempfile::tempdir().unwrap();
@@ -337,7 +371,7 @@ mod isolated {
             assert_eq!(pages.len(), 1);
             assert!(pages[0].data.starts_with("iVBOR"));
             let doc = std::fs::read(std::env::var("ECHO_TEST_RENDER_WORD").unwrap()).unwrap();
-            let pages = run(root, &doc, "docx", &[2], None, Some("FIRSTSECOND"))
+            let pages = run(root, &doc, "docx", &[2], None, Some("FIRST\x0cSECOND"))
                 .await
                 .expect("sanitized Word page");
             assert_eq!(pages.len(), 1);
