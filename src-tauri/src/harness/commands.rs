@@ -2208,7 +2208,7 @@ async fn agent_send_impl(
             attachments.unwrap_or_default(),
         )
         .await?;
-    let attachments = local_inputs.as_ref().map(|v| v.paths()).unwrap_or_default();
+    let mut attachments = local_inputs.as_ref().map(|v| v.paths()).unwrap_or_default();
     let display = display_text.as_deref().unwrap_or(&text).trim();
     let assistant_request =
         (assistant_workspace && prompt_mode == Some("agent")).then(|| display.to_owned());
@@ -2265,25 +2265,6 @@ async fn agent_send_impl(
     } else {
         None
     };
-    if attachments.iter().any(|attachment| {
-        crate::harness::agent_runtime::image_mime(Path::new(attachment)).is_some()
-    }) {
-        match assistant_model.as_deref() {
-            Some(model) => crate::providers::require_model_images_if_declared(model)?,
-            None => {
-                let info = tokio::time::timeout(
-                    std::time::Duration::from_secs(5),
-                    agent_runtime::session_info(&tx, &session_id),
-                )
-                .await
-                .map_err(|_| "无法确认图片请求的当前模型，请重试")?
-                .map_err(|_| "无法确认图片请求的当前模型")?;
-                if let Some(model) = info.get("model").and_then(serde_json::Value::as_str) {
-                    crate::providers::require_model_images_if_declared(model)?;
-                }
-            }
-        }
-    }
     let mut prompt_id = prompt_id;
     let send_now = send_now.unwrap_or(false);
     if withdrawn() {
@@ -2291,12 +2272,16 @@ async fn agent_send_impl(
     }
     // All local payload/attachment/team validation completes before acquiring
     // native execution authority. A rejected local payload leaves no live run.
+    // Retain the private directory for this turn only. It is deliberately
+    // excluded from recovery_inputs, reusable goals and the project library.
+    let mut task_files = None;
     let team_context = if let Some((context, scope, generation)) =
         crate::org::project_session_context(
             &app,
             &session_id,
             display_text.as_deref().unwrap_or(&text),
             None,
+            Some(&mut task_files),
         )
         .await?
     {
@@ -2318,6 +2303,28 @@ async fn agent_send_impl(
     } else {
         None
     };
+    if let Some(files) = &task_files {
+        attachments.extend(files.paths.iter().cloned());
+    }
+    if attachments.iter().any(|attachment| {
+        crate::harness::agent_runtime::image_mime(Path::new(attachment)).is_some()
+    }) {
+        match assistant_model.as_deref() {
+            Some(model) => crate::providers::require_model_images_if_declared(model)?,
+            None => {
+                let info = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    agent_runtime::session_info(&tx, &session_id),
+                )
+                .await
+                .map_err(|_| "无法确认图片请求的当前模型，请重试")?
+                .map_err(|_| "无法确认图片请求的当前模型")?;
+                if let Some(model) = info.get("model").and_then(serde_json::Value::as_str) {
+                    crate::providers::require_model_images_if_declared(model)?;
+                }
+            }
+        }
+    }
     let assistant_context = if assistant_workspace && read_query.is_none() {
         Some(crate::assistant::prompt_context(&app, &session_id, weixin_audience.as_deref()).await?)
     } else {
@@ -2498,6 +2505,9 @@ async fn agent_send_impl(
     }
     let registration = match admitted_prompt_id.as_deref() {
         Some(run_id) if !withdrawn() => {
+            if let Some(files) = &task_files {
+                files.check_current(&app, &session_id)?;
+            }
             crate::org::record_project_run(&app, &session_id, run_id, "running", None).await
         }
         _ => Ok(()),
@@ -2556,6 +2566,9 @@ async fn agent_send_impl(
         });
     }
     let enqueue = || {
+        if let Some(files) = &task_files {
+            files.check_current(&app, &session_id)?;
+        }
         let id = admitted_prompt_id.as_deref().ok_or("消息 ID 无效或过长")?;
         let response = state
             .with_current_runtime(&tx, || {

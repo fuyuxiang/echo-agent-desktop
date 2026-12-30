@@ -4002,6 +4002,7 @@ pub(crate) async fn project_session_context(
     session: &str,
     question: &str,
     group: Option<(&str, Option<&str>)>,
+    staged: Option<&mut Option<project_workflow::TaskChatFiles>>,
 ) -> Result<Option<(String, String, u64)>, String> {
     if project_binding(session)?.is_some() {
         require_shared_project_prompt(question)?;
@@ -4105,6 +4106,26 @@ pub(crate) async fn project_session_context(
     let prompt = format!("{marker}\n{instructions}<echo_project_evidence>\n{guidance} 引用来源 ID，区分待验收、已验收、缺失信息及未索引资料。不得用历史讨论覆盖当前记录。\n{}\n</echo_project_evidence>", evidence);
     if prompt.len() > MAX_CONTEXT_BYTES {
         return Err("项目依据过长，请精简后重试".into());
+    }
+    if let Some(id) = task_id {
+        let task = snapshot["tasks"]
+            .as_array()
+            .and_then(|tasks| tasks.iter().find(|task| task["id"] == id))
+            .ok_or("任务或来源已失效，请刷新后重新核对")?;
+        if !task["chatFileInputs"].is_null() {
+            if group.is_some() || snapshot["projectTaskChatFiles"] != true {
+                return Err("群附件仅可用于负责人确认的 Echo 任务会话".into());
+            }
+            let output = staged.ok_or("无法准备本轮群附件")?;
+            *output = project_workflow::stage_task_files(
+                &state,
+                &binding,
+                &context,
+                session,
+                task,
+            )
+            .await?;
+        }
     }
     Ok(Some((prompt, scope, context.generation)))
 }

@@ -427,6 +427,7 @@ async fn execute(
             &sid,
             &work.prompt,
             Some((owner, binding.task_id.as_deref())),
+            None,
         )
         .await?;
         if let Some((_, scope, _)) = &context {
