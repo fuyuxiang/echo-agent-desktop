@@ -92,6 +92,7 @@ export interface DocumentRequest extends Omit<LegacyDocumentRequest,"version"> {
 export interface ProjectChatDraft {
   publicKeywords?: string;
   localVision?: {modelId:string; revision:string; assetIds:string[]};
+  localDocuments?: {modelId:string; revision:string; assetIds:string[]; mode:DocumentMode; full:boolean};
   reviewInput?: { revision:number; gatewayRevision:number };
   echoRequest?: LegacyDocumentRequest | DocumentRequest;
   collaborate?: boolean;
@@ -337,6 +338,7 @@ export function useProjectConversation({ projectId, sharedId, scope, enabled, po
     await mutate(async () => {
       if (sharedId) {
         const identity = captureTeamProjectOperation();
+        if (message.localDocuments || message.localVision) throw new Error("本机阅读授权不能发送至团队项目。");
         const { pendingFileIds, ...body } = message;
         const payload = pendingFileIds?.length ? { ...body, files: chatFilesForSend(scope, pendingFileIds) } : body;
         const reply = await teamProjectRequest<SharedMessage>("sendConversationMessage", sharedId, payload, undefined, identity);
