@@ -472,7 +472,7 @@ export function ProjectDetailView({
   } catch { /* A malformed cached attachment list does not change the text draft. */ }
   const useChatTab = groupOpen;
   const settingsProjectId = sharedId;
-  const [conversationSupport, setConversationSupport] = useState<{ scope: string; supported?: boolean; files?: boolean; echo?: ProjectEchoCapabilities; settings?: boolean; unread?: boolean; automaticMemory?: boolean; error?: string }>();
+  const [conversationSupport, setConversationSupport] = useState<{ scope: string; supported?: boolean; files?: boolean; taskFiles?: boolean; echo?: ProjectEchoCapabilities; settings?: boolean; unread?: boolean; automaticMemory?: boolean; error?: string }>();
   const [sharedSettingsOpen, setSharedSettingsOpen] = useState<string>();
   const [supportAttempt, setSupportAttempt] = useState(0);
   const sharedSnapshotAvailable = Boolean(workspace.snapshot);
@@ -484,13 +484,16 @@ export function ProjectDetailView({
     void projectCollaborationCapabilities(identity).then(caps => {
       if (!current) return;
       identity.assertCurrent();
-      setConversationSupport({ scope: sharedChatScope, supported: caps.projectConversation === true, files: caps.projectChatFiles === true, echo: caps, settings: caps.projectConversationSettings === true, unread: caps.projectUnread === true, automaticMemory: caps.automaticProjectMemory === true });
+      setConversationSupport({ scope: sharedChatScope, supported: caps.projectConversation === true, files: caps.projectChatFiles === true,
+        taskFiles: caps.projectTaskChatFiles === true && caps.executionLeases === true && caps.assignmentBatches === true,
+        echo: caps, settings: caps.projectConversationSettings === true, unread: caps.projectUnread === true, automaticMemory: caps.automaticProjectMemory === true });
     }).catch(error => {
       if (current) setConversationSupport({ scope: sharedChatScope, error: String(error).replace(/^Error:\s*/, "") });
     });
     return () => { current = false; };
   }, [sharedId, sharedChatScope, sharedSnapshotAvailable, supportAttempt]);
   const capability = conversationSupport?.scope === sharedChatScope ? conversationSupport : undefined;
+  const taskChatFilesEnabled = !!chatSharedId && capability?.taskFiles === true && workspace.snapshot?.projectTaskChatFiles === true;
   const sharedSettingsEnabled = Boolean(sharedId && sharedSnapshotAvailable && capability?.settings);
   const openSharedSettings = sharedSettingsEnabled ? () => setSharedSettingsOpen(sharedChatScope) : undefined;
   const conversationEnabled = !chatSharedId || (sharedSnapshotAvailable && capability?.supported === true);
@@ -935,6 +938,7 @@ export function ProjectDetailView({
     } : undefined,
     onDecision: row => { setLibrarySharedId(row.private && !row.local?.originShared ? undefined : sharedId); setLibraryTab("memory"); setDecisionTask(row); setDecisionsOpen(true); },
     sharedConversationEnabled: !!capability?.supported,
+    taskChatFilesEnabled,
     discussionShared: !!chatSharedId, chatExperts: conversation.experts, sourceMessages: conversation.messages,
     executionCwd: taskCwd, onSelectExecutionWorkspace: async () => {
       const path = await filesystemPickDirectory();
@@ -1099,6 +1103,7 @@ export function ProjectDetailView({
       从上次已读位置继续 · 已加载 {missed.length} 条新消息</InlineButton>}
     {conversationEnabled && <ProjectConversation key={chatScope} scopeKey={chatScope} sharedProjectId={chatSharedId} chatFilesEnabled={capability?.files} messages={chatMessages} members={chatMembers} memberDetails={memberDetails} currentUserId={chatSharedId ? actorId : "self"}
       echoCapabilities={chatSharedId ? capability?.echo : undefined}
+      taskChatFilesEnabled={taskChatFilesEnabled}
       publicSearch={chatSharedId ? conversation.publicSearch : undefined}
       onRefreshEchoCapabilities={chatSharedId ? () => setSupportAttempt(attempt => attempt + 1) : undefined}
       visibilityLabel={chatSharedId ? "消息对项目成员可见" : "消息仅自己可见"} canSend={canSendChat} draft={chatDraft}

@@ -42,6 +42,7 @@ export interface ProjectConversationSettings {
 export interface ProjectMember { userId: string; username: string; displayName: string; role: ProjectRole; status: string }
 export interface ProjectMemberCandidate { userId: string; username: string; displayName: string }
 export interface ProjectWorkflowFeatures {
+  projectTaskChatFiles?: boolean;
   assignmentBatches?: boolean;
   taskDependencies?: boolean;
   reviewDocuments?: boolean;
@@ -76,6 +77,7 @@ export interface ProjectDelivery {
 }
 export interface TaskDocument { id: string; title: string; version?: number }
 export interface TeamTask {
+  chatFileInputs?: {messageId:string; revision:number; fileId:string; name:string; size:number; mime:string}[];
   assignmentSources?: { id: string; revision: number }[];
   assignmentId?: string; assignmentItemId?: string; creatorId?: string; reviewerId?: string;
   executor?: "human" | "echo"; collaboratorIds?: string[]; expertIds?: string[]; dueAt?: string;
@@ -111,7 +113,7 @@ export async function projectCollaborationCapabilities(operation = captureTeamPr
     const value = await teamProjectRequest<ProjectCollaborationCapabilities>("capabilities", undefined, undefined, undefined, operation);
     if (!value || !Number.isInteger(value.version) || value.version < 1) throw new Error("协作服务返回的功能版本不兼容，请联系管理员更新服务。");
     const capabilities = { version: value.version, memberSearch: value.memberSearch === true, memberRoles: value.memberRoles === true, idempotentCreate: value.idempotentCreate === true } as ProjectCollaborationCapabilities;
-    for (const feature of ["automaticProjectMemory", "taskIdentity", "projectComments", "decisionRevisions", "projectDeletion", "projectConversation", "projectChatFiles", "projectEchoAnalysis", "projectEchoDocuments", "projectConversationSettings", "projectUnread", "assignmentBatches", "taskDependencies", "reviewDocuments", "executionLeases", "deliveryEvents"] as const) {
+    for (const feature of ["automaticProjectMemory", "taskIdentity", "projectComments", "decisionRevisions", "projectDeletion", "projectConversation", "projectChatFiles", "projectTaskChatFiles", "projectEchoAnalysis", "projectEchoDocuments", "projectConversationSettings", "projectUnread", "assignmentBatches", "taskDependencies", "reviewDocuments", "executionLeases", "deliveryEvents"] as const) {
       if (value[feature] === true) capabilities[feature] = true;
     }
     const revision = value.projectEchoRevision;

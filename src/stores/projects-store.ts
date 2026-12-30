@@ -99,6 +99,8 @@ export interface TaskItem {
   sourceReferenceIds?: { kind: "message" | "decision" | "task" | "document"; id: string; title: string }[];
   dependencyIds?: string[];
   inputResources?: { id: string; title: string; version?: number }[];
+  /** Temporary group file references for retrying a confirmed task. Never persist file contents or local paths here. */
+  chatFileInputs?: { messageId: string; revision: number; fileId: string }[];
   /** Exact project copies passed when the last bound session acknowledged its first turn. */
   executionInputs?: { id: string; title: string; version?: number; fileRevision?: string; familyId?: string; localOnly?: boolean }[];
   expertIds?: string[];
@@ -465,7 +467,7 @@ interface ProjectsState {
   setDecisionRetired: (id: string, decisionId: string, retired: boolean) => void;
   addTask: (id: string, title: string, modelId?: string, details?: Partial<Pick<TaskItem,
     "description" | "acceptance" | "sourceMessageId" | "sourceMessageIds" | "sourceAuthorId" | "sourceAuthorName" | "sourceReferenceIds"
-    | "assignmentSources" | "assigneeId" | "source" | "originShared" | "sharedTasks" | "inputResources" | "inputRevisions" | "collaboratorIds" | "expertIds" | "dependencyIds"
+    | "assignmentSources" | "assigneeId" | "source" | "originShared" | "sharedTasks" | "inputResources" | "chatFileInputs" | "inputRevisions" | "collaboratorIds" | "expertIds" | "dependencyIds"
     | "dueAt" | "reviewerId" | "creatorId" | "executor" | "expectedOutputs">>) => string;
   addAssignment: (id: string, items: TaskItem[]) => Promise<void>;
   updateTask: (id: string, taskId: string, patch: Partial<TaskItem>) => void;

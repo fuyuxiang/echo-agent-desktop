@@ -147,6 +147,76 @@ it.each([false, true])("提取任务只在明确引用时使用临时附件分�
   expect(plans[0]).toEqual({sources:expected.map(({id,revision}) => ({id,revision}))});
 });
 
+it.each(["confirmed","retracted","changed","missing"])("群文件执行在确认卡锁定本人输入与交付范围 %s", async scenario => {
+  const caps = {version:6, projectConversation:true, projectChatFiles:true, taskIdentity:true,
+    assignmentBatches:true, executionLeases:true, projectTaskChatFiles:true};
+  api.caps.mockResolvedValue(caps);
+  const files = [{id:"f1",name:"报价.txt",mime:"text/plain",size:30},{id:"f2",name:"草稿.txt",mime:"text/plain",size:40}];
+  const source = {id:"source",sequence:1,revision:4,text:"@Echo 生成报告",files,
+    createdAt:100,author:{id:"a",name:"我",kind:"human"}};
+  const tasks: TeamProjectSnapshot["tasks"] = [];
+  const creates: unknown[] = [];
+  api.request.mockImplementation(async (action, _projectId, body) => {
+    if (action === "list") return [snapshot];
+    if (action === "snapshot") return {...snapshot,...caps,tasks:[...tasks]};
+    if (action === "conversation") return {messages:[source],experts:[]};
+    if (action === "createAssignments") {
+      creates.push(body);
+      if (creates.length === 1) throw new Error("创建回执丢失");
+      tasks.push({...body.tasks[0],id:"task",status:"pending",revision:1,assignmentId:"assignment",
+        chatFileInputs:scenario === "missing" ? [] : [{...body.tasks[0].chatFileInputs[0],name:"报价.txt",mime:"text/plain",size:30}]});
+      return {id:"assignment",tasks:[{id:"task",itemId:"1"}]};
+    }
+    throw new Error("Unexpected action " + action);
+  });
+  const start = vi.fn().mockResolvedValue("file-run");
+  render(<ProjectDetailView project={project} models={models} picker={picker} onBack={vi.fn()} onStartTeamWork={start} />);
+  fireEvent.click(screen.getByRole("button",{name:"项目群"}));
+  async function open() {
+    fireEvent.click(await screen.findByRole("button",{name:"操作 我 的消息"}));
+    fireEvent.click(screen.getByRole("menuitem",{name:/交给 Echo 执行.*下一步选择附件/}));
+    const dialog = within(await screen.findByRole("dialog",{name:"交给 Echo 执行"}));
+    expect(dialog.getByText(/仅本次任务/)).toBeVisible();
+    expect(dialog.getByText(/验收后.*发布/)).toBeVisible();
+    expect(dialog.getByRole("checkbox",{name:/报价.txt/})).not.toBeChecked();
+    expect(dialog.getByRole("checkbox",{name:/草稿.txt/})).not.toBeChecked();
+    fireEvent.click(dialog.getByRole("checkbox",{name:/报价.txt/}));
+    return dialog;
+  }
+  const cancelled = await open();
+  fireEvent.click(cancelled.getByRole("button",{name:"取消"}));
+  expect(creates).toHaveLength(0);
+  expect(start).not.toHaveBeenCalled();
+  const dialog = await open();
+  const submit = dialog.getByRole("button",{name:"开始执行"});
+  if (scenario === "retracted" || scenario === "changed") {
+    if (scenario === "changed") source.files = [{...files[0],id:"replacement"},files[1]];
+    else Object.assign(source, { withdrawn:true });
+    fireEvent.click(submit);
+    expect(await dialog.findByRole("alert")).toHaveTextContent(/来源|群附件/);
+    expect(creates).toHaveLength(0);
+    expect(start).not.toHaveBeenCalled();
+    return;
+  }
+  fireEvent.click(submit);
+  fireEvent.click(submit);
+  expect(await dialog.findByRole("alert")).toHaveTextContent("创建回执丢失");
+  expect(creates).toHaveLength(1);
+  const refs = [{messageId:"source",revision:4,fileId:"f1"}];
+  expect(creates[0]).toMatchObject({mode:"single",sources:[{id:"source",revision:4}],
+    tasks:[{executor:"echo",assigneeId:"a",inputResources:[],chatFileInputs:refs}]});
+  expect(JSON.stringify(creates[0])).not.toMatch(/报价\.txt|草稿\.txt|"f2"/);
+  fireEvent.click(submit);
+  if (scenario === "missing") {
+    await waitFor(() => expect(dialog.getByRole("alert")).toHaveTextContent(/群附件/));
+    expect(start).not.toHaveBeenCalled();
+  } else {
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+  }
+  expect(creates).toEqual([creates[0],creates[0]]);
+  expect(useProjectsStore.getState().projects[0].tasks).toHaveLength(1);
+});
+
 it.each(["existing message", "composer"])("starts one Echo task from the project group via %s", async entry => {
  const document = { id:"source-doc", familyId:"family", title:"原始报价.md", version:2, currentDocumentId:"source-doc",
    status:"ready" as const, ftsStatus:"ready" as const, byteSize:20, updatedAt:100 };

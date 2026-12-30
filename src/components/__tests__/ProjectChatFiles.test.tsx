@@ -271,6 +271,17 @@ it("取消全部文档后不再要求逐项分析，引用选择不会跨账号�
   expect(screen.getByRole("checkbox", {name:/原文.pdf/})).not.toBeChecked();
 });
 
+it("新版执行只在下一步选文件，问答勾选不会变成执行授权", async () => {
+  const onSendForExecution = vi.fn();
+  render(view({...echo, taskChatFilesEnabled:true, onSendForExecution}));
+  paste(png);
+  await screen.findByText("截图.png");
+  expect(screen.getByRole("checkbox", {name:/截图.png/})).toBeChecked();
+  fireEvent.click(screen.getByRole("button", {name:/交给 Echo 执行.*下一步选择附件/}));
+  await waitFor(() => expect(screen.queryByText("截图.png")).toBeNull());
+  expect(onSendForExecution).toHaveBeenCalledExactlyOnceWith({text:echo.draft,mentionIds:["echo"],pendingFileIds:[expect.any(String)]});
+});
+
 it("明确执行时原样分享群文件，只在普通发送时发起分析", async () => {
   const onSend = vi.fn(), onSendForExecution = vi.fn();
   render(view({...echo,onSend,onSendForExecution}));

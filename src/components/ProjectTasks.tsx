@@ -14,6 +14,7 @@ import { localTaskEvidence } from "@/lib/project-task-evidence";
 import { projectReviewOutputs, projectTaskRows, sameTaskOutput, taskDiscussionSource, taskIsWaiting, type UnifiedTask } from "@/lib/project-tasks";
 import { projectPublicationLinks } from "@/lib/project-sharing";
 import { requestUuid } from "@/lib/project-assignment-actions";
+import { assertTaskChatFiles, confirmTaskChatFiles } from "@/lib/project-task-inputs";
 import { canEditTeamProject, captureTeamProjectOperation, projectCollaborationCapabilities, TEAM_TASK_LABELS, type StartTeamWork, type OpenTeamExecution } from "@/lib/team-project-client";
 import { loadTeamProjectSnapshot, type ProjectWorkspace } from "@/lib/use-project-workspace";
 import { useModalFocus } from "@/lib/use-modal-focus";
@@ -59,6 +60,7 @@ export interface ProjectTasksProps {
   onOpenSourceMessage?: (id: string, shared: boolean) => void;
   onPublishOutput?: (output: TaskArtifact, task: UnifiedTask) => void;
   sharedConversationEnabled?: boolean;
+  taskChatFilesEnabled?: boolean;
 }
 type Props = ProjectTasksProps;
 const dispatching = new Set<string>();
@@ -158,6 +160,10 @@ export function ProjectTasks(props: Props) {
       throw new Error("项目或编辑权限已变化，请返回原项目重试同步。");
     }
     if (!caps.taskIdentity) throw new Error("组织服务需升级后才能新建协作任务；已有任务和历史记录仍保留");
+    if (local.chatFileInputs?.length && (!caps.projectTaskChatFiles || !caps.executionLeases ||
+      !config.workspace.snapshot.projectTaskChatFiles || !local.assignmentSources)) {
+      throw new Error("组织服务已无法核对任务群附件，请刷新后重试。");
+    }
     const fields = { title: local.title, description: local.description ?? "", acceptance: local.acceptance ?? "" };
     let created: { id: string } | undefined;
     if (local.assignmentSources && !local.assignmentId) {
@@ -172,6 +178,7 @@ export function ProjectTasks(props: Props) {
       const result = await workspace.mutate<{ tasks: { itemId: string; id: string }[] }>("createAssignments", {
         mode: "single", clientRequestId: link.requestId, sources: local.assignmentSources,
         tasks: [{ ...fields, id: "1", dependencyIds, sourceMessageIds: local.sourceMessageIds ?? [],
+          ...(local.chatFileInputs?.length && {chatFileInputs:local.chatFileInputs}),
           inputResources: local.inputResources ?? [], expertIds: local.expertIds ?? [], collaboratorIds: local.collaboratorIds ?? [],
           assigneeId: local.assigneeId ?? "", reviewerId: local.reviewerId ?? "", dueAt: local.dueAt ?? "",
           expectedOutputs: local.expectedOutputs ?? "", executor: local.executor ?? "human" }],
@@ -199,17 +206,34 @@ export function ProjectTasks(props: Props) {
     const members = (workspace.snapshot?.members ?? []).filter(member => member.status === "active" && canEditTeamProject(member.role));
     const people = members.map(member => ({ value: member.userId, label: member.displayName + " · @" + member.username }));
     const structured = !!targetId && workspace.snapshot?.assignmentBatches === true;
+    const chatFiles = execute && structured && props.taskChatFilesEnabled && source?.author.kind === "human" && source.author.id === actor
+      ? source.files ?? [] : [];
+    const selectedFiles = new Set<string>();
     const mentioned = members.filter(member => source?.mentionIds?.includes(member.userId));
     let savedId: string | undefined;
     let savedExecution: string | undefined;
     return requestInput({ title: execute ? "交给 Echo 执行" : source ? "从讨论创建任务" : "新建任务",
     description: <>{targetId ? "新任务对项目成员可见。" : "新任务仅保存在本机。"}
+      {execute && <div className="project-task-context-form">
+        <small>工作目录 · {props.executionCwd || "新建独立任务目录"}</small>
+        <small>执行报告对项目成员可见。成果须送审，验收后再单独发布。</small>
+        {!!chatFiles.length && <details className="project-task-choices" open>
+          <summary>群附件 · 仅本次任务使用</summary>
+          <div>{chatFiles.map(file => <label key={file.id}>
+            <input type="checkbox" onChange={event => {
+              if (event.target.checked) selectedFiles.add(file.id);
+              else selectedFiles.delete(file.id);
+            }} />{file.name}
+          </label>)}</div>
+        </details>}
+      </div>}
       {execute ? <details><summary>核对引用资料</summary>{context.element}</details> : context.element}</>,
     fields: execute ? [
       { name: "description", label: "需要 Echo 完成什么？", required: true, multiline: true, maxLength: 12000,
         defaultValue: source?.text.replace(/^@Echo(?:[\s,，:：]+|(?=\p{Script=Han}))/iu, "").trim() },
       { name: "modelId", label: "任务执行模型", required: true,
         defaultValue: defaultModelId ?? models[0]?.id, options: models.map(model => ({ value: model.id, label: model.label || model.id })) },
+      ...(structured ? [{ name: "expectedOutputs", label: "预期成果", maxLength: 2000 }] : []),
     ] : [
       { name: "title", label: "任务名称", required: true, maxLength: 300, defaultValue: source?.text.trim().split("\n")[0].slice(0, 100) },
       { name: "description", label: "任务说明", multiline: true, maxLength: 12000, defaultValue: source?.text },
@@ -248,8 +272,16 @@ export function ProjectTasks(props: Props) {
       }
       const title = values.title?.trim() || values.description.trim().split("\n")[0].slice(0, 100);
       const assigneeId = execute ? actor : values.assigneeId || undefined;
+      const chatFileInputs = selectedFiles.size && targetId && actor && source
+        ? await confirmTaskChatFiles(targetId, actor, source, new Set(selectedFiles)) : undefined;
+      if (chatFileInputs && (!mounted.current || !live.current.props.taskChatFilesEnabled ||
+        live.current.props.sharedId !== targetId || live.current.props.project.id !== project.id ||
+        boundary !== useOrgSessionStore.getState().boundaryRevision || live.current.props.executionCwd !== props.executionCwd)) {
+        throw new Error("项目、目录或群附件权限已变化，请重新打开任务。");
+      }
       const selectedContext = {
         ...context.read(scope(!!targetId)),
+        ...(chatFileInputs && {chatFileInputs}),
         ...(structured && {
           assignmentSources: source ? [{ id: source.id, revision: source.revision! }] : [],
           expectedOutputs: values.expectedOutputs, executor: execute || values.executor === "echo" ? "echo" as const : "human" as const,
@@ -284,6 +316,7 @@ export function ProjectTasks(props: Props) {
             const snapshot = await loadTeamProjectSnapshot(targetId, identity);
             const remote = snapshot.tasks.find(item => item.id === remoteId);
             if (!remote) throw new Error("任务已创建，暂时无法读取执行所需信息，请在任务详情继续。");
+            assertTaskChatFiles(chatFileInputs, remote.chatFileInputs);
             if (!mounted.current || live.current.props.sharedId !== targetId || live.current.props.project.id !== project.id) return;
             if (!canEditTeamProject(snapshot.role) || !["pending", "blocked"].includes(remote.status)
               || remote.assigneeId !== actor || taskExecutionReserved(snapshot, remote)) {

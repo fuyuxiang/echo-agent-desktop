@@ -25,6 +25,7 @@ export interface ProjectConversationProps {
   scopeKey?: string;
   sharedProjectId?: string;
   chatFilesEnabled?: boolean;
+  taskChatFilesEnabled?: boolean;
   echoCapabilities?: ProjectEchoCapabilities;
   publicSearch?: {host: string; revision: string};
   onRefreshEchoCapabilities?: () => void;
@@ -122,7 +123,7 @@ function messageSummary(message: ProjectChatMessage) {
   return summary.length > 160 ? `${Array.from(summary).slice(0, 140).join("")}…` : summary;
 }
 
-export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnabled, echoCapabilities, publicSearch, onRefreshEchoCapabilities, messages, members, memberDetails, currentUserId, visibilityLabel, canSend, canModerate, draft,
+export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnabled, taskChatFilesEnabled, echoCapabilities, publicSearch, onRefreshEchoCapabilities, messages, members, memberDetails, currentUserId, visibilityLabel, canSend, canModerate, draft,
   onPlanTasks, assignmentCard, assignmentSourceId, decisionSuggestion, taskOptions = [], renderTaskCard, mentionRequest, onMentionHandled,
   composition, onDraftChange, onCompositionChange, onSend, onAddFiles, selectedAttachments = [], onRemoveAttachment, onOpenAttachment,
   onOpenReference, onProposeDecision, onSchedule, onCreateTask, onExecuteMessage, onSendForExecution, onEditMessage, onRetractMessage, onOpenTask, onOpenMessage, focusMessageId, loading, error, onRetry,
@@ -477,6 +478,8 @@ export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnable
     echoCapabilities, replyingTo, currentUserId);
   const showCollaboration = collaborationEnabled && canCollaborate(draftRecipients);
   const showExecution = onSendForExecution && mentionsEcho;
+  const canSelectTaskFiles = (message: ProjectChatMessage) => taskChatFilesEnabled && !!message.files?.length &&
+    message.author.kind === "human" && message.author.id === currentUserId && !!message.revision;
   const searchTarget = mentionsEcho && draftRecipients.length === 1 && !planning && canSend
     ? sharedProjectId ? echo.enabled && publicSearch?.revision ? publicSearch : undefined
       : {host:"Bing / DuckDuckGo", revision:"local"} : undefined;
@@ -647,7 +650,7 @@ export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnable
                       {normalActions && onSchedule && /每(?:个?工作日|天|日|周|星期|月)|定期|定时|周期性/.test(message.text) &&
                         <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" aria-haspopup="dialog"
                           onClick={() => { close(true); onSchedule(message); }}><CalendarClock size={15} />创建定时工作</ActionMenuItem>}
-                      {normalActions && message.text.trim() && onExecuteMessage && <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" aria-haspopup="dialog" onClick={() => { close(true); onExecuteMessage(message); }}><CheckSquare size={15} aria-hidden="true" />{message.files?.length ? "仅将文字和项目资料交给 Echo 执行" : "交给 Echo 执行"}</ActionMenuItem>}
+                      {normalActions && (message.text.trim() || canSelectTaskFiles(message)) && onExecuteMessage && <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" aria-haspopup="dialog" onClick={() => { close(true); onExecuteMessage(message); }}><CheckSquare size={15} aria-hidden="true" />{canSelectTaskFiles(message) ? "交给 Echo 执行（下一步选择附件）" : message.files?.length ? "仅将文字和项目资料交给 Echo 执行" : "交给 Echo 执行"}</ActionMenuItem>}
                       {normalActions && onCreateTask && <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" aria-haspopup="dialog" onClick={() => { close(true); onCreateTask(message); }}><ArrowUpRight size={15} aria-hidden="true" />{message.files?.length ? "从消息创建任务（不含群附件）" : "从消息创建任务"}</ActionMenuItem>}
                       {normalActions && tasks.size > 0 && !pending && taskIds.length < 10 &&
                         <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
@@ -807,7 +810,8 @@ export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnable
           {showCollaboration && <Button type="button" size="compact" disabled={pending || chooseTask}
             title="发送并启动选中的专家协作" onClick={() => void send(true)}>发起协作</Button>}
           {showExecution && <Button type="button" size="compact" disabled={pending || chooseTask}
-            onClick={() => void send(false, true)}>交给 Echo 执行{(groupFiles.length > 0 || !!replyingTo?.files?.length) && "（不含群附件）"}</Button>}
+            onClick={() => void send(false, true)}>交给 Echo 执行{groupFiles.length > 0 && taskChatFilesEnabled
+              ? "（下一步选择附件）" : (groupFiles.length > 0 || !!replyingTo?.files?.length) && "（不含群附件）"}</Button>}
           <IconButton label="发送项目消息" type="submit" variant="brand" loading={pending} disabled={preparing || chooseTask || (!draft.trim() && !selectedAttachments.length && !taskIds.length && !groupFiles.length)}><ArrowUp size={18} aria-hidden="true" /></IconButton>
         </div>
       </form>}

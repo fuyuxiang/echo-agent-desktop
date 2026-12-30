@@ -37,6 +37,12 @@ it("falls back to a working original project API when an old router treats capab
  await expect(projectCollaborationCapabilities()).resolves.toEqual({version:1,memberSearch:false,memberRoles:false,idempotentCreate:false});
  expect(invoke).toHaveBeenLastCalledWith("org_project_request",expect.objectContaining({action:"list",expectedGeneration:7}));
 });
+it("accepts an explicit task file capability independently of analysis permissions", async () => {
+ vi.mocked(invoke).mockResolvedValueOnce({version:6,projectTaskChatFiles:true})
+   .mockResolvedValueOnce({version:6,projectTaskChatFiles:1,projectEchoAnalysis:true});
+ expect(await projectCollaborationCapabilities()).toHaveProperty("projectTaskChatFiles",true);
+ expect(await projectCollaborationCapabilities()).not.toHaveProperty("projectTaskChatFiles");
+});
 it("only accepts explicit Echo capabilities and known image processing modes", async () => {
  const basic = {version: 6, memberSearch: false, memberRoles: false, idempotentCreate: false};
  const enabled = { ...basic, projectEchoAnalysis: true, projectEchoDocuments: true, projectEchoVision: "ocr", projectEchoRevision: 42 };
