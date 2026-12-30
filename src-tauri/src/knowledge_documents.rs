@@ -561,36 +561,13 @@ fn presentation(parts: &[(String, String)]) -> Result<String, String> {
                     return Err("PPT 幻灯片路径无效".into());
                 }
                 let content = find(path).ok_or("PPT 幻灯片内容缺失，无法生成完整索引")?;
-                let mut slide = Reader::from_str(content);
-                let mut hidden = false;
-                let mut visual = false;
-                loop {
-                    match slide.read_event().map_err(|e| e.to_string())? {
-                        Event::Start(e) | Event::Empty(e) => match e.local_name().as_ref() {
-                            b"sld" => {
-                                hidden = matches!(
-                                    attribute(&e, b"show", &slide).as_deref(),
-                                    Some("false" | "0" | "off")
-                                )
-                            }
-                            b"pic" | b"chart" | b"blip" => visual = true,
-                            _ => {}
-                        },
-                        Event::Eof => break,
-                        _ => {}
-                    }
+                if let Some(body) =
+                    echo_agent_tools::implementations::read_file::pptx::visible_slide_text(
+                        content, paragraphs,
+                    )?
+                {
+                    slides.push(format!("## 第 {} 页\n\n{}", slides.len() + 1, body));
                 }
-                if hidden {
-                    continue;
-                }
-                let mut body = paragraphs(content)?;
-                if visual {
-                    if !body.is_empty() {
-                        body.push('\n');
-                    }
-                    body.push_str("[图片或图表未识别]");
-                }
-                slides.push(format!("## 第 {} 页\n\n{}", slides.len() + 1, body));
             }
             Event::Eof => break,
             _ => {}
@@ -700,7 +677,7 @@ mod tests {
     fn presentation_skips_hidden_slides_and_marks_unread_visuals() {
         let mut parts = reordered_slides();
         parts[3].1 = r#"<sld show="false"><p><t>隐藏</t></p></sld>"#.into();
-        parts[2].1 = "<sld><pic/></sld>".into();
+        parts[2].1 = r#"<sld><sp><nvSpPr><cNvPr hidden="true"/></nvSpPr><p><t>隐藏形状</t></p></sp><pic/></sld>"#.into();
         assert_eq!(
             extract("pptx", parts).unwrap(),
             "## 第 1 页\n\n[图片或图表未识别]"

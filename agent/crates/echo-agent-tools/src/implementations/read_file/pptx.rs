@@ -70,7 +70,7 @@ pub(crate) fn extract_pptx_text_from_bytes(bytes: &[u8]) -> Result<String, Strin
                 remaining = remaining
                     .checked_sub(xml.len() as u64 + 1)
                     .ok_or("PPTX decompressed size limit exceeded")?;
-                if let Some(text) = extract_drawingml_text(&xml)? {
+                if let Some(text) = visible_slide_text(&xml, extract_drawingml_text)? {
                     slides.push(format!("--- Slide {} ---\n{}", slides.len() + 1, text));
                 }
             }
@@ -111,9 +111,73 @@ fn read_entry(
     Ok(Some(content))
 }
 
+/// Apply the same visibility rules before either the local knowledge index
+/// or the task reader sees slide text. Hidden groups include all descendants.
+pub fn visible_slide_text(
+    xml: &str,
+    extract: fn(&str) -> Result<String, String>,
+) -> Result<Option<String>, String> {
+    let mut reader = Reader::from_str(xml);
+    let mut writer = quick_xml::Writer::new(Vec::new());
+    let mut visual = false;
+    let mut shapes = Vec::new();
+    let shape = |name: &[u8]| {
+        matches!(
+            name,
+            b"sp" | b"grpSp" | b"pic" | b"graphicFrame" | b"cxnSp" | b"Fallback"
+        )
+    };
+    loop {
+        let event = reader.read_event().map_err(|e| e.to_string())?;
+        match &event {
+            Event::Start(e) | Event::Empty(e) => {
+                let name = e.local_name();
+                if name.as_ref() == b"sld"
+                    && matches!(attr(e, b"show").as_deref(), Some("false" | "0" | "off"))
+                {
+                    return Ok(None);
+                }
+                if shape(name.as_ref()) && matches!(&event, Event::Start(_)) {
+                    shapes.push((writer.get_ref().len(), visual, name.as_ref() == b"Fallback"));
+                }
+                if name.as_ref() == b"cNvPr"
+                    && matches!(attr(e, b"hidden").as_deref(), Some("true" | "1" | "on"))
+                {
+                    if let Some(s) = shapes.last_mut() {
+                        s.2 = true;
+                    }
+                }
+                visual |= matches!(name.as_ref(), b"pic" | b"chart" | b"blip");
+            }
+            Event::End(e) if shape(e.local_name().as_ref()) => {
+                if let Some((start, previous, true)) = shapes.pop() {
+                    writer.get_mut().truncate(start);
+                    visual = previous;
+                    continue;
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+        writer.write_event(event).map_err(|e| e.to_string())?;
+    }
+    if !shapes.is_empty() {
+        return Err("Incomplete slide shape".into());
+    }
+    let xml = String::from_utf8(writer.into_inner()).map_err(|e| e.to_string())?;
+    let mut text = extract(&xml)?;
+    if visual {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str("[图片或图表未识别]");
+    }
+    Ok(Some(text))
+}
+
 /// Extract text from DrawingML: the character content of `<a:t>` runs,
 /// concatenated per paragraph, one line per `<a:p>` paragraph.
-fn extract_drawingml_text(xml: &str) -> Result<Option<String>, String> {
+fn extract_drawingml_text(xml: &str) -> Result<String, String> {
     // No `trim_text`: whitespace inside `<a:t>` runs is significant (runs are
     // frequently split mid-sentence), and text outside runs is already
     // excluded by the `in_text_run` gate below.
@@ -121,20 +185,8 @@ fn extract_drawingml_text(xml: &str) -> Result<Option<String>, String> {
 
     let mut text = String::new();
     let mut in_text_run = false;
-    let mut visual = false;
     loop {
         match reader.read_event() {
-            Ok(Event::Start(ref e) | Event::Empty(ref e))
-                if e.local_name().as_ref() == b"sld"
-                    && matches!(attr(e, b"show").as_deref(), Some("false" | "0" | "off")) =>
-            {
-                return Ok(None);
-            }
-            Ok(Event::Start(ref e) | Event::Empty(ref e))
-                if matches!(e.local_name().as_ref(), b"pic" | b"chart" | b"blip") =>
-            {
-                visual = true
-            }
             Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"t" => in_text_run = true,
             Ok(Event::Text(e)) if in_text_run => {
                 let content = e.xml10_content().map_err(|e| e.to_string())?;
@@ -169,10 +221,7 @@ fn extract_drawingml_text(xml: &str) -> Result<Option<String>, String> {
             _ => {}
         }
     }
-    if visual {
-        text.push_str("\n[图片或图表未识别]");
-    }
-    Ok(Some(text.trim().to_string()))
+    Ok(text.trim().to_string())
 }
 
 #[cfg(test)]
@@ -206,7 +255,7 @@ mod tests {
     fn follows_visible_order_without_orphans_or_notes() {
         let s1 = slide_xml(&["hidden"]).replace("<p:sld ", "<p:sld show=\"0\" ");
         let s2 = slide_xml(&["Second"]);
-        let s10 = slide_xml(&["Tenth"]);
+        let s10 = slide_xml(&["Tenth"]).replace("</p:spTree>", r#"<p:sp><p:nvSpPr><p:cNvPr hidden="1"/></p:nvSpPr><a:p><a:t>PRIVATE</a:t></a:p></p:sp></p:spTree>"#);
         let notes2 = slide_xml(&["A note"]);
         let bytes = build_zip(&[
             ("[Content_Types].xml", "<Types/>"),
@@ -277,6 +326,12 @@ mod tests {
     fn not_a_zip_is_an_error() {
         let err = extract_pptx_text_from_bytes(b"plainly not a zip").unwrap_err();
         assert!(err.contains("Failed to open PPTX archive"), "{err}");
+    }
+
+    #[test]
+    fn a_lone_unreferenced_slide_is_not_a_valid_presentation() {
+        let bytes = build_zip(&[("ppt/slides/slide1.xml", &slide_xml(&["PRIVATE"]))]);
+        assert!(extract_pptx_text_from_bytes(&bytes).is_err());
     }
 
     #[test]
