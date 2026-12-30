@@ -93,6 +93,18 @@ describe("ModelConnectionsPanel", () => {
     mocks.listenOrgModelsChanged.mockResolvedValue(() => {});
   });
 
+  it("文档能力关闭时不提示已验证的接收方，也不发送探测样本", async () => {
+    mocks.providersList.mockResolvedValue({ providers: [importProvider], models: [
+      { modelId: "local/a", name: "模型 A", providerId: "personal" },
+    ] });
+    mocks.documentCapabilities.mockResolvedValue({ planner: false, recipient: "", source: "local" });
+    render(<ModelConnectionsPanel />);
+    await waitForModelList();
+    fireEvent.click(openMenu(screen, "模型操作 模型 A").getByRole("menuitem", { name: "验证文档识图" }));
+    expect(await screen.findByText("尚未启用文档阅读")).toBeVisible();
+    expect(mocks.probeDocumentModel).not.toHaveBeenCalled();
+  });
+
   it("仅在说明费用并确认后用内置样本验证所选连接的图文能力", async () => {
     mocks.providersList.mockResolvedValue({ providers: [importProvider], models: [
       { modelId: "local/a", name: "模型 A", providerId: "personal" },

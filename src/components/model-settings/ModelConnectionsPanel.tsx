@@ -332,7 +332,8 @@ export function ModelConnectionsPanel({ onModelsChanged, initialModelId, onOpenO
     const boundary = currentOrganizationBoundary.current;
     const report = (caps: DocumentCapabilities) => {
       if (boundary !== currentOrganizationBoundary.current) return;
-      const status = !caps.planner ? "尚未启用文档阅读" : !caps.directVision ? "文档识图已关闭"
+      if (!caps.planner) return "尚未启用文档阅读";
+      const status = !caps.directVision ? "文档识图已关闭"
         : caps.maxImages ? `已验证，单次最多 ${caps.maxImages} 张图`
         : caps.status === "unsupported" ? "未通过图文验证" : caps.status === "temporary" ? "暂时无法验证" : "尚未验证";
       const time = caps.checkedAt && caps.status !== "unknown" ? ` · ${new Date(caps.checkedAt).toLocaleString("zh-CN")}` : "";

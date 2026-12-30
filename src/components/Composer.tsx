@@ -1762,7 +1762,7 @@ export function Composer({
           {reading && <DocumentReadingMode mode={reading.mode} disabled={disabled || sending} onChange={setReadingMode} />}
           <small className="project-document-recipient">{documentBlock || (!readingPlan?.allowTransfer
             ? "仅在本机提取，不发给模型"
-            : `本机解析 · ${scope?.caps?.recipient} 可接收${readingPlan.visual === "none" || !scope?.caps?.maxImages ? "文字" : "文字和所选范围图像"} · 不发原件`)}</small>
+            : `本机解析 · ${scope?.caps?.recipient} 可接收${readingPlan.visual === "none" || !scope?.caps?.maxImages ? "文字" : "文字和所选范围图像"} · 不发原件，发送后无法收回`)}</small>
           {scope?.error && <Button type="button" size="compact" onClick={() => setDocumentRetry(n => n + 1)}>重新核对</Button>}
         </div>}
         {slashCommandsEnabled && canReadAllAttachments(attachments) && (!text.trimStart().startsWith("/") ||

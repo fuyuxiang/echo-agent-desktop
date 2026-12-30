@@ -228,7 +228,7 @@ describe("Composer", () => {
       const onSend = vi.fn(async () => false);
       render(<Composer {...base} onSend={onSend} assistantChat modelId="chosen" externalText="只看第 2 页"
         externalAttachments={attachments} externalTextNonce={1} />);
-      await screen.findByText(/example.test.*不发原件/);
+      expect(await screen.findByText(/example.test.*不发原件/)).toHaveTextContent("发送后无法收回");
       fireEvent.click(screen.getByRole("radio", { name: "仅文字" }));
       fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
       await waitFor(() => expect(onSend).toHaveBeenCalledExactlyOnceWith("只看第 2 页", attachments,
