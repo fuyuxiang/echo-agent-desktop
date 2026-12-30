@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "revision": "eab251dddc1b931fcc0612b30974125c328f41b3",
+  "dependencies": {
+    "jszip": "3.10.2",
+    "fast-csv": "4.3.6",
+    "@xmldom/xmldom": "0.8.15"
+  },
+  "files": {
+    "coverage.ts": "27669e3df2bf77f2ab388cf9613ca2de5a6edc92dff3e7fe47b6964982d37c19",
+    "index.ts": "52ae005a64e5ccb213bff975c4c796158bda49bf1b49e89c46802381fd1ff975",
+    "lexical.ts": "481106ff5dded97c5b20313e17c3f7e90c2b2a06f78747a59cc63c80cbccca20",
+    "limits.ts": "25059b2acc97845e8397f998f022c35df515d1b1bd5c48c37471b1acee962b31",
+    "locations.ts": "b4f16e39467ac578fc4218cb95fc6cc7cd9f2eaee46ae83eb137d261a96ecd76",
+    "plan.ts": "7731e98f9dd739f52444e29de75773c0d334f3326d7fe9a9df14cc1e4a7c4bcd",
+    "render-preflight.ts": "906739e53599daafe860cc220764975669bbc201b24bd1cfaba7055bd41b576e",
+    "scope.ts": "ad1b9195df54c56e47a1c9b4d86cb1a8754376ed2bb5b93c2779af1d3d7bd4ff",
+    "segments.ts": "eef71e076c2f07df66b8c3701adcc75de4d749419faf91092a52d2d01183164f",
+    "types.ts": "827e509ba72040312362e48b11298124d9f652ed5cade03e4bd6a5c6d4c82f6c",
+    "readers/docx.ts": "31ece962f01040f332964687e6efe6efb2ee8a02b9b22a27c8de18535cbe7333",
+    "readers/office.ts": "b22428ee79016005c7b5cc41fdf2d1e3fc6f48b51f4b94ab2b42d6a44630354e",
+    "readers/pptx.ts": "55ba2581fef6c54220b1923a2000b3282799941294cc7002c60e0350b0100e11",
+    "readers/table-sums.ts": "ec32530bd66ca8ae8e6ff1b55afe16d002b92d926a8d0ece820087c0406fc5db",
+    "readers/text.ts": "b824281b60aaa82513386296a846252fb19727ac0d5fab2f652a36b8571d1a11",
+    "readers/xlsx.ts": "043bf666bf287fdb71cfb482cc43bc0dd5c87562b0d11545477abcf53857fcd4",
+    "portable.json": "b28620ce004255bdfe7e16e1c0082c4755f62ed21e75eb80c04176a8b63aa99d"
+  }
+}
