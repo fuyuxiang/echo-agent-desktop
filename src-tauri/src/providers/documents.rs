@@ -201,10 +201,33 @@ pub(crate) fn bound(
     Ok((snapshot, conn.access))
 }
 
+/// The bound chat channel can verify account/model changes without
+/// contacting the gateway or receiving access to an external request.
+pub(crate) fn local_revision(model: &str) -> Result<String, String> {
+    if !enabled("ECHO_DOCUMENT_PLANNER") {
+        return Err("文档阅读已关闭".into());
+    }
+    Ok(connection(model)?.key)
+}
+
 #[tauri::command]
 pub(crate) async fn document_capabilities(model_id: String) -> Result<Capabilities, String> {
+    if !enabled("ECHO_DOCUMENT_PLANNER") {
+        // Leave the old attachment flow intact even with no configured model.
+        return Ok(Capabilities {
+            planner: false,
+            direct_vision: false,
+            revision: String::new(),
+            recipient: String::new(),
+            max_images: 0,
+            source: "local",
+            status: "unknown".into(),
+            checked_at: None,
+            scoped_pdf: false,
+        });
+    }
     let mut conn = connection(&model_id)?;
-    if conn.gateway && enabled("ECHO_DOCUMENT_PLANNER") {
+    if conn.gateway {
         let proof = gateway(&conn.access).await?;
         if connection(&model_id)?.key != conn.key {
             return Err("模型已变化，请重新确认".into());
@@ -217,7 +240,7 @@ pub(crate) async fn document_capabilities(model_id: String) -> Result<Capabiliti
     conn.capabilities()
 }
 
-fn sample(count: usize) -> Result<(Vec<Image>, Vec<Value>), String> {
+pub(crate) fn sample(count: usize) -> Result<(Vec<Image>, Vec<Value>), String> {
     // Random four-digit labels on opposite sides, encoded only in pixels.
     const GLYPHS: [u16; 10] = [
         0o75557, 0o26227, 0o71747, 0o71717, 0o55711, 0o74717, 0o74757, 0o71111, 0o75757, 0o75717,

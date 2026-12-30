@@ -2433,15 +2433,12 @@ async fn agent_send_impl(
         .iter()
         .any(|word| display.contains(word))
     {
-        // The bound Weixin channel cannot approve a new image recipient.
+        // A channel binding does not grant document transmission to a model.
         let model_id = assistant_model.clone().ok_or("无法确认助理模型")?;
-        let caps = crate::providers::documents::document_capabilities(model_id.clone())
-            .await
-            .map_err(|_| "无法确认所选模型，请回到桌面核对文档授权")?;
         Some(crate::document_turn::Request {
+            revision: crate::providers::documents::local_revision(&model_id)?,
             model_id,
-            revision: caps.revision,
-            mode: crate::document_turn::Mode::Text,
+            mode: crate::document_turn::Mode::Weixin,
             full: false,
         })
     } else {
@@ -2684,7 +2681,7 @@ async fn agent_send_impl(
                     };
                     crate::assistant::check_send_access(&app, &session, audience.as_deref())
                         .await?;
-                    let answer = request
+                    let (answer, _) = request
                         .answer(&app, &question, &files, Vec::new(), check, |usage| {
                             let _ = app.emit("agent://turn-usage", serde_json::json!({
                                 "sessionId": session, "promptId": prompt, "eventId": uuid::Uuid::now_v7(),

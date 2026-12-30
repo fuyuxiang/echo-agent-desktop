@@ -21,6 +21,8 @@ pub(crate) enum Mode {
     Auto,
     Text,
     Layout,
+    #[serde(skip)]
+    Weixin,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -249,6 +251,32 @@ impl Materials {
         self.notes.join("\n")
     }
 
+    fn host_reply(&mut self, mode: &Mode) -> Option<String> {
+        if *mode == Mode::Weixin {
+            return Some(format!(
+                "已在设备上核对附件，未将文档发给模型。请回桌面确认接收方后再分析。\n\n{}",
+                self.receipt()
+            ));
+        }
+        if self.local_only {
+            let lines = self
+                .parts
+                .iter()
+                .filter_map(|v| v["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            if lines.chars().count() > 8000 {
+                self.notes.push("本机提取仅展示前 8000 字。".into());
+            }
+            return Some(format!(
+                "本机提取结果（未调用模型）\n\n{}\n\n{}",
+                lines.chars().take(8000).collect::<String>(),
+                self.receipt()
+            ));
+        }
+        None
+    }
+
     fn validate(&self, text: &str) -> Result<Reply, String> {
         let invalid = "模型未返回可核对的文档来源或逐图观察";
         let reply: Reply = serde_json::from_str(
@@ -302,16 +330,27 @@ impl Request {
         project_facts: Vec<Value>,
         check: impl Fn() -> Result<(), String>,
         usage: impl Fn(&Value),
-    ) -> Result<String, String> {
+    ) -> Result<(String, Vec<String>), String> {
         if !(1..=10).contains(&files.len()) {
             return Err("本轮请选择 1 至 10 份文档".into());
         }
         let authorize = || {
             check()?;
-            bound(&self.model_id, &self.revision)
+            if self.mode == Mode::Weixin {
+                if crate::providers::documents::local_revision(&self.model_id)? != self.revision {
+                    return Err("文档账号或模型已变化，请重新选择".into());
+                }
+                return Ok(None);
+            }
+            bound(&self.model_id, &self.revision).map(Some)
         };
-        let (caps, _) = authorize()?;
-        let per_file = if self.mode == Mode::Text || caps.max_images == 0 {
+        let images_allowed = authorize()?.is_some_and(|(caps, _)| caps.max_images > 0);
+        let mode = if self.mode == Mode::Weixin {
+            &Mode::Text
+        } else {
+            &self.mode
+        };
+        let per_file = if mode == &Mode::Text || !images_allowed {
             0
         } else {
             12 / files.len()
@@ -332,7 +371,7 @@ impl Request {
             let render = per_file > 0
                 && (!word || enabled("ECHO_WORD_PAGE_RENDER"))
                 && crate::document_render::ready(name);
-            let metadata = json!({"name":name,"question":question,"full":self.full,"mode":self.mode,
+            let metadata = json!({"name":name,"question":question,"full":self.full,"mode":mode,
                 "maxImages":per_file,"render":render,"multiFile":files.len()>1,
                 "tablePair":files.len()==2 && (i==0 || prior_totals.is_some()), "priorTotals":prior_totals.take()});
             let bytes = read_snapshot(input)?;
@@ -404,26 +443,14 @@ impl Request {
             data.append(i + 1, files.len(), reading, per_file)?;
         }
         authorize()?;
-        if data.local_only {
-            let lines = data
-                .parts
-                .iter()
-                .filter_map(|v| v["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
-            if lines.chars().count() > 8000 {
-                data.notes.push("本机提取仅展示前 8000 字。".into());
-            }
-            return Ok(format!(
-                "本机提取结果（未调用模型）\n\n{}\n\n{}",
-                lines.chars().take(8000).collect::<String>(),
-                data.receipt()
-            ));
+        if let Some(receipt) = data.host_reply(&self.mode) {
+            return Ok((receipt, vec![]));
         }
+        let (caps, _) = authorize()?.ok_or("请先回桌面确认文档接收方")?;
         if data.parts.is_empty() && data.images.is_empty() {
-            return Ok(format!(
-                "未取得可用材料，未调用模型。\n\n{}",
-                data.receipt()
+            return Ok((
+                format!("未取得可用材料，未调用模型。\n\n{}", data.receipt()),
+                vec![],
             ));
         }
         let client = reqwest::Client::builder()
@@ -437,7 +464,7 @@ impl Request {
             let images = std::mem::take(&mut data.images);
             data.notes.push("分批读取图片，未同时对照全部页面。".into());
             for (batch, labels) in images.chunks(max).zip(labels.chunks(max)) {
-                let (_, access) = authorize()?;
+                let (_, access) = authorize()?.ok_or("文档外发未获授权")?;
                 let raw = complete_labeled(
                     &client,
                     &access,
@@ -467,10 +494,13 @@ impl Request {
                 }
             }
             if data.parts.is_empty() {
-                return Ok(format!("未取得可验证的图片观察。\n\n{}", data.receipt()));
+                return Ok((
+                    format!("未取得可验证的图片观察。\n\n{}", data.receipt()),
+                    vec![],
+                ));
             }
         }
-        let (_, access) = authorize()?;
+        let (_, access) = authorize()?.ok_or("文档外发未获授权")?;
         data.parts.extend(project_facts);
         let user = json!({"question":question,"parts":data.parts,"limits":data.notes}).to_string();
         let result = complete_labeled(
@@ -484,33 +514,56 @@ impl Request {
         )
         .await;
         authorize()?;
-        let answer = match result.and_then(|s| data.validate(&s)) {
+        let (answer, references) = match result.and_then(|s| data.validate(&s)) {
             Ok(reply) => {
                 if !data.labels.is_empty() {
                     data.notes
                         .push(format!("主模型返回逐图观察 · {}", data.labels.join("、")));
                 }
-                format!(
-                    "{}\n\n引用 · {}",
-                    reply.answer.trim(),
-                    reply.references.join("、")
+                (
+                    format!(
+                        "{}\n\n引用 · {}",
+                        reply.answer.trim(),
+                        reply.references.join("、")
+                    ),
+                    reply.references,
                 )
             }
-            Err(reason) => format!("{reason}。本次未取得可核验的回答，未自动重发。"),
+            Err(reason) => (
+                format!("{reason}。本次未取得可核验的回答，未自动重发。"),
+                vec![],
+            ),
         };
         if data.images.is_empty() && per_file == 0 {
             data.notes.push("本轮仅文字，未请求图像。".into());
         }
-        Ok(format!(
-            "{answer}\n\n本机解析 · {}\n{}",
-            caps.recipient,
-            data.receipt()
+        Ok((
+            format!(
+                "{answer}\n\n本机解析 · {}\n{}",
+                caps.recipient,
+                data.receipt()
+            ),
+            references,
         ))
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bound_weixin_without_recipient_consent_stays_on_device() {
+        assert!(serde_json::from_str::<Mode>(r#""weixin""#).is_err());
+        let mut data = Materials::default();
+        data.notes.push("提取第 2 页文字。".into());
+        data.parts.push(json!({"id":"D1-T1","text":"private"}));
+        let receipt = data.host_reply(&Mode::Weixin).unwrap();
+        assert!(receipt.contains("桌面确认") && receipt.contains("第 2 页"));
+        assert!(!receipt.contains("private"));
+        assert!(data.host_reply(&Mode::Text).is_none());
+        data.local_only = true;
+        assert!(data.host_reply(&Mode::Auto).unwrap().contains("private"));
+    }
 
     #[test]
     fn never_accept_an_unbound_reference_or_mistake_transfer_for_vision() {
@@ -572,5 +625,76 @@ mod tests {
         assert!(materials.images.is_empty());
         assert_eq!(materials.parts[0]["text"].as_str().unwrap().len(), 24000);
         assert!(materials.receipt().contains("截断"));
+    }
+
+    #[tokio::test]
+    async fn labeled_delivery_sends_real_image_once_without_tools_and_checks_request_budget() {
+        use axum::{http::HeaderMap, routing::post, Json, Router};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (images, _) = crate::providers::documents::sample(1).unwrap();
+        let labels = ["D1-I1 第 1 页嵌图".to_owned()];
+        let (sender, mut observed) = tokio::sync::mpsc::unbounded_channel();
+        let route = post(move |headers: HeaderMap, Json(body): Json<Value>| {
+            sender.send((headers, body)).unwrap();
+            async move {
+                Json(
+                    json!({"choices":[{"finish_reason":"stop","message":{"content":"received test-only"}}],"usage":{"prompt_tokens":14,"completion_tokens":3}}),
+                )
+            }
+        });
+        let server = tokio::spawn(async move {
+            axum::serve(listener, Router::new().route("/", route))
+                .await
+                .unwrap();
+        });
+        let access = crate::providers::ConfiguredModelAccess {
+            api_key: "test-only".into(),
+            endpoint: format!("http://{address}/"),
+            catalog_model_id: Some("fixture".into()),
+            remote_model_id: "fixture".into(),
+            api_backend: "chat_completions".into(),
+            auth_scheme: "bearer".into(),
+            extra_headers: vec![("x-echo-document-revision".into(), "a".repeat(64))],
+        };
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let mut usage = None;
+        let delivery = complete_labeled(
+            &client,
+            &access,
+            SYSTEM,
+            "核对",
+            &images,
+            Some(&labels),
+            |u| usage = Some(super::usage(u)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(delivery, "received [REDACTED]");
+        assert_eq!(usage.unwrap()["inputTokens"], 14);
+        let (headers, body) = observed.try_recv().unwrap();
+        assert_eq!(headers["x-echo-document-revision"], "a".repeat(64));
+        assert_eq!(body["messages"][1]["content"][1]["text"], labels[0]);
+        assert_eq!(body["messages"][1]["content"][2]["type"], "image_url");
+        assert_eq!(body.to_string().matches(&images[0].data).count(), 1);
+        assert!(body.get("tools").is_none());
+        assert!(complete_labeled(
+            &client,
+            &access,
+            SYSTEM,
+            &"x".repeat(2 * 1024 * 1024),
+            &images,
+            Some(&labels),
+            |_| {}
+        )
+        .await
+        .unwrap_err()
+        .contains("未发送"));
+        assert!(observed.try_recv().is_err());
+        server.abort();
     }
 }
