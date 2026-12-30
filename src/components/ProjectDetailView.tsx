@@ -489,8 +489,14 @@ export function ProjectDetailView({
     let current = true;
     const identity = captureTeamProjectOperation();
     setConversationSupport({ scope: sharedChatScope });
-    void projectCollaborationCapabilities(identity).then(caps => {
+    void projectCollaborationCapabilities(identity).then(async caps => {
       if (!current) return;
+      if (caps.documentPlanVersion === 1 && caps.projectEchoAnalysis && caps.projectEchoDocuments) {
+        const documentSettings = await teamProjectRequest<import("@/lib/team-project-client").ProjectConversationSettings>(
+          "conversationSettings", sharedId, undefined, undefined, identity).catch(() => undefined);
+        if (!current) return;
+        caps = { ...caps, documentSettings };
+      }
       identity.assertCurrent();
       setConversationSupport({ scope: sharedChatScope, supported: caps.projectConversation === true, files: caps.projectChatFiles === true,
         taskFiles: caps.projectTaskChatFiles === true && caps.executionLeases === true && caps.assignmentBatches === true,

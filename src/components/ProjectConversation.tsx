@@ -6,6 +6,8 @@ import type { ProjectEchoCapabilities } from "@/lib/team-project-client";
 import { extractFilesFromClipboard } from "@/lib/clipboard-paste";
 import { useElementSize } from "@/lib/use-element-size";
 import { ChatFileDrafts, ChatImageDialog, ChatMessageFile, useChatEchoInputs, useProjectFileDrop } from "./ProjectChatFiles";
+import { documentRequest } from "@/lib/project-document-request";
+import { onlyText, needsLocalOnly, planReading } from "../../scripts/vendor/echo-document-core/plan";
 import { FileTypeIcon } from "@/lib/file-type-icon";
 import { builtinExpertAvatar } from "@/lib/builtin-capabilities";
 import { ExpertAvatar } from "./experts-panel/experts/ExpertAvatar";
@@ -477,7 +479,7 @@ export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnable
   const mentionsEcho = draftRecipients.some(id => recipients.some(member => member.kind === "echo" && member.id === id));
   const planning = !groupFiles.length && !!onPlanTasks && isProjectPlanningRequest({ text: draft.trim(), mentionIds: draftRecipients });
   const echo = useChatEchoInputs(fileScope, fileDraft, !!fileScope && canSend && mentionsEcho && !planning,
-    echoCapabilities, replyingTo, currentUserId);
+    echoCapabilities, replyingTo, currentUserId, draft);
   const showCollaboration = collaborationEnabled && canCollaborate(draftRecipients);
   const showExecution = onSendForExecution && mentionsEcho;
   const canSelectTaskFiles = (message: ProjectChatMessage) => taskChatFilesEnabled && !!message.files?.length &&
@@ -549,12 +551,22 @@ export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnable
             outgoing.echoRequest.publicSearch = "policy";
             outgoing.echoRequest.search = {keywords:keywords.trim(), revision:publicSearch.revision};
           }
+          if (echo.inputs.length) {
+            if (echoCapabilities?.documentPlanVersion === 1) {
+              outgoing.echoRequest = documentRequest(outgoing.echoRequest, echoCapabilities.documentSettings,
+                echo.mode, outgoing.text, echo.auxiliary);
+            } else if (needsLocalOnly(outgoing.text) || onlyText(outgoing.text) || planReading({question:outgoing.text}).blocked) {
+              throw new Error("旧版服务不能保证本次范围，请升级或取消勾选。");
+            }
+          }
         }
         await onSend(outgoing);
         if (mounted.current && contextRef.current === scope) { setSearch(undefined); setReviewConsent(undefined); setImageGrant(undefined); }
       }
       if (outgoing.pendingFileIds) removeChatFiles(fileScope, outgoing.pendingFileIds);
-      if (fileDraft.reply || fileDraft.full) updateChatFileDraft(fileScope, { reply: undefined, full: undefined });
+      if (fileDraft.reply || fileDraft.full || fileDraft.documentBinding || fileDraft.documentMode) {
+        updateChatFileDraft(fileScope, { reply: undefined, full: undefined, documentMode:undefined, documentBinding:undefined });
+      }
       if (!mounted.current || contextRef.current !== scope) return;
       if (revision === editRevision.current) {
         if (draftRef.current === submitting) updateText("", 0);
