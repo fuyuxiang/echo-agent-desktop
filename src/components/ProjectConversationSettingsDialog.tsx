@@ -107,6 +107,11 @@ export function ProjectConversationSettingsDialog({ projectId, scope, group, onC
             </Select>
             <small>{group ? "Echo 和项目专家在群里回复时会使用这个模型。" : `Echo、项目专家和组织端项目问答使用此模型。当前使用 ${projectConversationModelLabel(original)}。`}</small>
           </label>
+          <div className="project-settings-field">公开搜索
+            <small>{original.publicSearch
+              ? `搜索服务由组织指定为 ${original.publicSearch.host}，仅发送你在群里单独填写的公开搜索词。`
+              : "组织未启用公开搜索。可在允许联网的个人任务中核实公开来源。"}</small>
+          </div>
           {!original.modelOptions.length && <p role="status" className="project-workspace-hint">请联系组织管理员配置并开放共享对话模型。</p>}
           <fieldset className="project-conversation-knowledge" disabled={busy || !original.canManage}>
             <legend>{group ? "可用知识" : "可用于共享回答的知识"}</legend>

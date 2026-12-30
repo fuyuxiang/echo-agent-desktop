@@ -1099,6 +1099,7 @@ export function ProjectDetailView({
       从上次已读位置继续 · 已加载 {missed.length} 条新消息</InlineButton>}
     {conversationEnabled && <ProjectConversation key={chatScope} scopeKey={chatScope} sharedProjectId={chatSharedId} chatFilesEnabled={capability?.files} messages={chatMessages} members={chatMembers} memberDetails={memberDetails} currentUserId={chatSharedId ? actorId : "self"}
       echoCapabilities={chatSharedId ? capability?.echo : undefined}
+      publicSearch={chatSharedId ? conversation.publicSearch : undefined}
       onRefreshEchoCapabilities={chatSharedId ? () => setSupportAttempt(attempt => attempt + 1) : undefined}
       visibilityLabel={chatSharedId ? "消息对项目成员可见" : "消息仅自己可见"} canSend={canSendChat} draft={chatDraft}
       composition={readProjectChatComposition(composition, chatDraft)}

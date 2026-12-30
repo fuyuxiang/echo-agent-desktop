@@ -1,5 +1,5 @@
 import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { CalendarClock, ArrowDown, Image as ImageIcon, Users, ArrowUp, ArrowUpRight, AtSign, CheckSquare, Copy, Link2, ListChecks, ListTodo, MoreHorizontal, Paperclip, Pencil, Reply, Sparkles, Trash2, X } from "lucide-react";
+import { Globe, CalendarClock, ArrowDown, Image as ImageIcon, Users, ArrowUp, ArrowUpRight, AtSign, CheckSquare, Copy, Link2, ListChecks, ListTodo, MoreHorizontal, Paperclip, Pencil, Reply, Sparkles, Trash2, X } from "lucide-react";
 import { isProjectPlanningRequest, mentionRecipients, moveMentions, projectAtToken } from "@/lib/project-mentions";
 import { chatFileAccept, removeChatFiles, stageChatFiles, updateChatFileDraft, useChatFileDraft, type ChatFile } from "@/lib/project-chat-files";
 import type { ProjectEchoCapabilities } from "@/lib/team-project-client";
@@ -26,6 +26,7 @@ export interface ProjectConversationProps {
   sharedProjectId?: string;
   chatFilesEnabled?: boolean;
   echoCapabilities?: ProjectEchoCapabilities;
+  publicSearch?: {host: string; revision: string};
   onRefreshEchoCapabilities?: () => void;
   messages: ProjectChatMessage[];
   members: ProjectChatAuthor[];
@@ -121,7 +122,7 @@ function messageSummary(message: ProjectChatMessage) {
   return summary.length > 160 ? `${Array.from(summary).slice(0, 140).join("")}…` : summary;
 }
 
-export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnabled, echoCapabilities, onRefreshEchoCapabilities, messages, members, memberDetails, currentUserId, visibilityLabel, canSend, canModerate, draft,
+export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnabled, echoCapabilities, publicSearch, onRefreshEchoCapabilities, messages, members, memberDetails, currentUserId, visibilityLabel, canSend, canModerate, draft,
   onPlanTasks, assignmentCard, assignmentSourceId, decisionSuggestion, taskOptions = [], renderTaskCard, mentionRequest, onMentionHandled,
   composition, onDraftChange, onCompositionChange, onSend, onAddFiles, selectedAttachments = [], onRemoveAttachment, onOpenAttachment,
   onOpenReference, onProposeDecision, onSchedule, onCreateTask, onExecuteMessage, onSendForExecution, onEditMessage, onRetractMessage, onOpenTask, onOpenMessage, focusMessageId, loading, error, onRetry,
@@ -476,6 +477,13 @@ export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnable
     echoCapabilities, replyingTo, currentUserId);
   const showCollaboration = collaborationEnabled && canCollaborate(draftRecipients);
   const showExecution = onSendForExecution && mentionsEcho;
+  const searchTarget = mentionsEcho && draftRecipients.length === 1 && !planning && canSend
+    ? sharedProjectId ? echo.enabled && publicSearch?.revision ? publicSearch : undefined
+      : {host:"Bing / DuckDuckGo", revision:"local"} : undefined;
+  const searchScope = searchTarget && JSON.stringify([scope, sharedProjectId, currentUserId, searchTarget.host, searchTarget.revision]);
+  const [search, setSearch] = useState<{scope:string; value:string}>();
+  const keywords = searchScope && search?.scope === searchScope ? search.value : undefined;
+  useEffect(() => { setSearch(previous => previous?.scope === searchScope ? previous : undefined); }, [searchScope]);
   const send = async (collaborate = false, execute = false) => {
     if (!canSend || preparing || chooseTask || inFlight.current || composing.current || (!draft.trim() && !selectedAttachments.length && !taskIds.length && !groupFiles.length)) return;
     if (groupFiles.length && !chatFilesEnabled) { setSendError("请升级组织服务后再发送群附件"); return; }
@@ -506,10 +514,17 @@ export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnable
         await onPlanTasks(sources, outgoing);
       } else {
         if (echo.error) throw new Error(echo.error);
+        if (keywords !== undefined && keywords.trim().length < 2) throw new Error("请填写可公开的搜索词，或关闭公开搜索。");
+        if (keywords && !sharedProjectId && mentionIds.length === 1 && mentionIds[0] === "echo") outgoing.publicKeywords = keywords.trim();
         if (echo.enabled && echo.gatewayRevision !== undefined && mentionIds.includes("echo")) {
           outgoing.echoRequest = { version: 1, gatewayRevision: echo.gatewayRevision, intent: "auto", inputs: echo.inputs, coverage: echo.full ? "full" : "question", publicSearch: "off" };
+          if (keywords && publicSearch && sharedProjectId) {
+            outgoing.echoRequest.publicSearch = "policy";
+            outgoing.echoRequest.search = {keywords:keywords.trim(), revision:publicSearch.revision};
+          }
         }
         await onSend(outgoing);
+        if (mounted.current && contextRef.current === scope) setSearch(undefined);
       }
       if (outgoing.pendingFileIds) removeChatFiles(fileScope, outgoing.pendingFileIds);
       if (fileDraft.reply || fileDraft.full) updateChatFileDraft(fileScope, { reply: undefined, full: undefined });
@@ -751,6 +766,11 @@ export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnable
         </div>}
         {(groupFiles.length > 0 || !!replyingTo?.files?.length) &&
           <ChatFileDrafts selection={echo} scope={fileScope} pending={pending} preview={preview} />}
+        {keywords !== undefined && searchScope && <div className="project-public-search">
+          <input aria-label="公开搜索词" maxLength={100} autoComplete="off" disabled={pending}
+            value={keywords} placeholder="仅填写可以公开的关键词" onChange={event => setSearch({scope:searchScope, value:event.currentTarget.value})} />
+          <small>只将上方关键词发给 {searchTarget?.host}。请移除客户名和内部数据。</small>
+        </div>}
         {preparing && <small role="status">正在读取本机附件…</small>}
         <label className="project-conversation__sr" id={composerLabel} htmlFor={`${composerLabel}-field`}>项目消息</label>
         <textarea id={`${composerLabel}-field`} ref={textarea} value={draft} rows={1} maxLength={MAX_MESSAGE_LENGTH}
@@ -770,6 +790,8 @@ export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnable
           onSelect={event => { setCaret(event.currentTarget.selectionStart); }}
           onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }} onKeyDown={keyDown} />
         <div className="project-conversation__tools">
+          {searchScope && <IconButton label="公开搜索" aria-pressed={keywords !== undefined} disabled={pending} type="button"
+            onClick={() => setSearch(keywords === undefined ? {scope:searchScope,value:""} : undefined)}><Globe size={16} /></IconButton>}
           {onAddFiles && <IconButton label="添加项目资料" disabled={pending} onClick={onAddFiles}><Paperclip size={17} aria-hidden="true" /></IconButton>}
           {fileScope && chatFilesEnabled && <>
             <input type="file" hidden multiple accept={chatFileAccept} ref={fileInput} onChange={event => {

@@ -64,6 +64,7 @@ export type EchoInput =
   | { source: "reply"; messageId: string; revision: number; fileId: string };
 
 export interface ProjectChatDraft {
+  publicKeywords?: string;
   echoRequest?: {
     version: 1;
     gatewayRevision: number;
@@ -71,6 +72,7 @@ export interface ProjectChatDraft {
     inputs: EchoInput[];
     coverage: "question" | "full";
     publicSearch: "off" | "policy";
+    search?: { keywords: string; revision: string };
   };
   collaborate?: boolean;
   text: string;
@@ -116,6 +118,7 @@ export function sendLocalProjectConversation(projectId: string, message: Outgoin
 }
 
 export interface ProjectConversationPage extends Partial<ProjectReadState> {
+  publicSearch?: {host: string; revision: string};
   messages: ProjectChatMessage[];
   experts: ProjectChatExpert[];
   pendingReplies?: number;

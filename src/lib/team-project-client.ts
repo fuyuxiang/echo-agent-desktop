@@ -30,6 +30,7 @@ export const TEAM_TASK_LABELS: Record<TeamTaskStatus, string> = { pending: "å¾…å
 export interface ProjectReadState { unreadCount: number; lastReadSequence: number; latestSequence: number }
 export interface TeamProject extends Partial<ProjectReadState> { syncWarning?: string; id: string; name: string; goal: string; scopeId: string; ownerId: string; revision: number; updatedAt: number; role: ProjectRole }
 export interface ProjectConversationSettings {
+  publicSearch?: { host: string; revision: string };
   modelId: string | null;
   activeModelId: string | null;
   modelOptions: { id: string; label: string }[];
