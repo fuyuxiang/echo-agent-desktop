@@ -47,7 +47,7 @@ export interface ProjectTasksProps {
   beforeReview?: (row: UnifiedTask, currentOutputs: TaskArtifact[], decision: "accepted" | "returned") => Promise<string[]>;
   project: ProjectMeta; account: string; sharedId?: string; workspace: ProjectWorkspace;
   models: ModelOption[]; defaultModelId?: string; runDisabled?: boolean;
-  executionCwd?: string; onSelectExecutionWorkspace?: () => Promise<void>;
+  executionCwd?: string; teamWorkspaceOverlap?: boolean; onSelectExecutionWorkspace?: () => Promise<void>;
   onRun?: (message: string, modelId: string, row: UnifiedTask) => Promise<string | undefined>;
   onStartTeamWork?: StartTeamWork; onOpenTeamExecution?: OpenTeamExecution;
   onOpenSession?: (sessionId: string) => void; onRenameSession?: (sessionId: string, title: string) => Promise<void>; onArchiveSession?: (sessionId: string, archived: boolean) => Promise<void>;
@@ -64,6 +64,7 @@ export interface ProjectTasksProps {
 }
 type Props = ProjectTasksProps;
 const dispatching = new Set<string>();
+const sharedWorkspaceWarning = "所选目录与其他项目的工作目录重叠，文件可能互相可见。本次将改用独立任务目录。";
 
 export function ProjectTasks(props: Props) {
   const { project, account, sharedId, workspace, models, defaultModelId, onRun, runDisabled, onStartTeamWork, onOpenTeamExecution, onOpenSession, onArchiveSession, onRenameSession } = props;
@@ -216,6 +217,7 @@ export function ProjectTasks(props: Props) {
     description: <>{targetId ? "新任务对项目成员可见。" : "新任务仅保存在本机。"}
       {execute && <div className="project-task-context-form">
         <small>工作目录 · {props.executionCwd || "新建独立任务目录"}</small>
+        {props.teamWorkspaceOverlap && <small>{sharedWorkspaceWarning}</small>}
         <small>执行报告对项目成员可见。成果须送审，验收后再单独发布。</small>
         {!!chatFiles.length && <details className="project-task-choices" open>
           <summary>群附件 · 仅本次任务使用</summary>
@@ -250,6 +252,8 @@ export function ProjectTasks(props: Props) {
           targetId && (targetId !== live.current.props.sharedId || useOrgSessionStore.getState().boundaryRevision !== boundary)) {
         throw new Error("项目或身份已变化，请重新打开任务。");
       }
+      if (execute && (live.current.props.teamWorkspaceOverlap !== props.teamWorkspaceOverlap ||
+        live.current.props.executionCwd !== props.executionCwd)) throw new Error("工作目录已变化，请重新打开任务确认。");
       const store = useProjectsStore.getState();
       if (source) {
         if (live.current.props.discussionShared !== undefined && from?.shared !== live.current.props.discussionShared)
@@ -670,7 +674,9 @@ export function ProjectTasks(props: Props) {
           if (status === "accepted" || status === "completed") accept(current); else void run(save);
         }}>{current.remote ? Object.entries(TEAM_TASK_LABELS).map(([value,label]) => <option value={value} key={value} disabled={value === "in_progress" || workspace.snapshot?.role !== "admin" && (value === "accepted" || !!props.sharedConversationEnabled && ["review", "accepted"].includes(current.remote!.status) && ["pending", "blocked"].includes(value))}>{label}</option>) : <><option value="pending">待开始</option>{state(current) === "review" && <option value="review">待验收</option>}<option value="completed">已验收</option></>}</Select></label>}
       </div>
-      {canLaunch && <section><h4>交给 Agent</h4>{props.onSelectExecutionWorkspace && (!current.private || !current.sessionId) && <div className="project-task-actions"><span className="project-workspace-hint">执行目录：{props.executionCwd ? displayPath(props.executionCwd) : "自动分配独立任务目录"}</span><InlineButton type="button" className="pd-btn" disabled={busy} onClick={() => void run(props.onSelectExecutionWorkspace!)}>选择执行目录</InlineButton></div>}<div className="project-task-actions"><ModelSelector models={models} modelId={modelOverride ?? current.local?.modelId ?? defaultModelId} onModelChange={setModelOverride} ariaLabel="任务执行模型" menuZIndex="var(--echo-layer-dialog-popover)" /><InlineButton className="pd-btn pd-btn--primary" disabled={busy || waiting || runDisabled || (current.remote ? !onStartTeamWork || current.remote.status === "accepted" : !onRun || !!current.sessionId)} onClick={() => requestStart(current)}>开始执行</InlineButton></div></section>}
+      {canLaunch && <section><h4>交给 Agent</h4>
+        {current.remote && props.teamWorkspaceOverlap && <p className="project-task-note">{sharedWorkspaceWarning}</p>}
+        {props.onSelectExecutionWorkspace && (!current.private || !current.sessionId) && <div className="project-task-actions"><span className="project-workspace-hint">执行目录：{props.executionCwd && !(current.remote && props.teamWorkspaceOverlap) ? displayPath(props.executionCwd) : "自动分配独立任务目录"}</span><InlineButton type="button" className="pd-btn" disabled={busy} onClick={() => void run(props.onSelectExecutionWorkspace!)}>选择执行目录</InlineButton></div>}<div className="project-task-actions"><ModelSelector models={models} modelId={modelOverride ?? current.local?.modelId ?? defaultModelId} onModelChange={setModelOverride} ariaLabel="任务执行模型" menuZIndex="var(--echo-layer-dialog-popover)" /><InlineButton className="pd-btn pd-btn--primary" disabled={busy || waiting || runDisabled || (current.remote ? !onStartTeamWork || current.remote.status === "accepted" : !onRun || !!current.sessionId)} onClick={() => requestStart(current)}>开始执行</InlineButton></div></section>}
       {(!filesDisabled || current.remote?.executionGrant) && props.executionGrant?.(current)}
       {!waiting && trace}
       {current.remote && <section><h4>执行记录与成果</h4>{!workspace.snapshot?.runs?.some(r => r.taskId === current.remote?.id) && <p className="project-collaboration-hint">执行后，进展和报告会显示在这里。</p>}{workspace.snapshot?.runs?.filter(r => r.taskId === current.remote?.id).map((execution, i) => <article className="project-task-run" key={execution.id}><strong>{({ running:"执行中",completed:"本轮已结束",failed:"执行失败",cancelled:"已取消" })[execution.status]}</strong><small>{workspace.snapshot?.members.find(m => m.userId === execution.actorId)?.displayName ?? "原项目成员"} · {new Date(execution.updatedAt).toLocaleString()}</small>{execution.summary && <details open={i === 0}><summary>执行报告</summary><Markdown complete>{execution.summary}</Markdown></details>}{onOpenTeamExecution && writable && execution.actorId === session?.user?.id && (execution.status === "running" || !activeRun && !waiting) && <InlineButton className="pd-btn" disabled={busy} onClick={() => void run(() => onOpenTeamExecution(workspace.snapshot!, execution))}>打开并继续任务</InlineButton>}</article>)}</section>}

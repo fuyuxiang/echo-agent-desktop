@@ -59,6 +59,7 @@ import { friendlyError, isTaskWorkspaceError } from "@/lib/error-format";
 import { draftAttachments } from "@/lib/draft-attachments";
 import { draftRevision, touchDraft } from "@/lib/draft-lifecycle";
 import { displayPath } from "@/lib/display-path";
+import { relativeToWorkspace } from "@/lib/windows-path";
 import { hasRelativeWorkspaceMention } from "@/lib/at-commands";
 import type { StartProjectConversation } from "@/lib/project-context";
 import type { ProjectViewSelection } from "@/lib/project-view";
@@ -165,6 +166,11 @@ export function ProjectDetailView({
   const projectDraft = useSessionsStore((state) => state.drafts[draftKey] ?? "");
   const workspaceOverride = useSessionsStore((state) => state.drafts[workspaceDraftKey]);
   const taskCwd = workspaceOverride || live.cwd;
+  // This early hint handles visible path overlaps. The host also checks the
+  // physical directory before binding and again on every project turn.
+  const teamWorkspaceOverlap = useProjectsStore(state => !!sharedId && !!taskCwd && state.projects.some(item =>
+    item.id !== live.id && !!item.cwd && (relativeToWorkspace(item.cwd, taskCwd) !== null ||
+      relativeToWorkspace(taskCwd, item.cwd) !== null)));
   const selectedAssetDraft = useSessionsStore(state => state.drafts[assetDraftKey] ?? "[]");
   let selectedAssetIds: string[] = [];
   try { const parsed: unknown = JSON.parse(selectedAssetDraft); if (Array.isArray(parsed)) selectedAssetIds = parsed.filter((id): id is string => typeof id === "string"); } catch { /* An invalid optional selection never changes the text draft. */ }
@@ -942,7 +948,7 @@ export function ProjectDetailView({
     sharedConversationEnabled: !!capability?.supported,
     taskChatFilesEnabled,
     discussionShared: !!chatSharedId, chatExperts: conversation.experts, sourceMessages: conversation.messages,
-    executionCwd: taskCwd, onSelectExecutionWorkspace: async () => {
+    executionCwd: taskCwd, teamWorkspaceOverlap, onSelectExecutionWorkspace: async () => {
       const path = await filesystemPickDirectory();
       if (path && currentScope.current === scopeKey) selectWorkspace(path);
     },
@@ -955,7 +961,7 @@ export function ProjectDetailView({
       if (!row?.remote || row.remote.id !== task.id || !projectPermissionMode) throw new Error("任务或权限已变化，请刷新后重试");
       let executionInputs: TaskItem["executionInputs"];
       const sessionId = await onStartTeamWork(snapshot, task, modelId, { ...capability, localProjectId: live.id, options: {
-        cwd: taskCwd ?? null, expectedPermissionMode: projectPermissionMode, prepareAttachments: () => taskAttachments(row, files => { executionInputs = files; }),
+        cwd: teamWorkspaceOverlap ? null : taskCwd ?? null, expectedPermissionMode: projectPermissionMode, prepareAttachments: () => taskAttachments(row, files => { executionInputs = files; }),
       } });
       if (sessionId && executionInputs && row.local?.originShared && organizationBoundary === useOrgSessionStore.getState().boundaryRevision) {
         useProjectsStore.getState().updateTask(live.id, row.local.id, { executionInputs });

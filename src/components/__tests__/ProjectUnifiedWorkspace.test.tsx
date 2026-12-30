@@ -147,7 +147,11 @@ it.each([false, true])("提取任务只在明确引用时使用临时附件分�
   expect(plans[0]).toEqual({sources:expected.map(({id,revision}) => ({id,revision}))});
 });
 
-it.each(["confirmed","retracted","changed","missing"])("群文件执行在确认卡锁定本人输入与交付范围 %s", async scenario => {
+it.each(["confirmed","retracted","changed","missing","overlap","separate"])("群文件执行在确认卡锁定本人输入与交付范围 %s", async scenario => {
+  if (scenario === "overlap" || scenario === "separate") {
+    useProjectsStore.setState({projects:[{...project,cwd:"/workspace/a"},
+      {...project,id:"other",name:"其他项目",sharedProjects:{},cwd:scenario === "overlap"?"/workspace/a/private":"/workspace/ab"}]});
+  }
   const caps = {version:6, projectConversation:true, projectChatFiles:true, taskIdentity:true,
     assignmentBatches:true, executionLeases:true, projectTaskChatFiles:true};
   api.caps.mockResolvedValue(caps);
@@ -178,6 +182,8 @@ it.each(["confirmed","retracted","changed","missing"])("群文件执行在确认
     const dialog = within(await screen.findByRole("dialog",{name:"交给 Echo 执行"}));
     expect(dialog.getByText(/仅本次任务/)).toBeVisible();
     expect(dialog.getByText(/验收后.*发布/)).toBeVisible();
+    if (scenario === "overlap") expect(dialog.getByText(/与其他项目.*重叠.*独立任务目录/)).toBeVisible();
+    if (scenario === "separate") expect(dialog.queryByText(/与其他项目.*重叠/)).toBeNull();
     expect(dialog.getByRole("checkbox",{name:/报价.txt/})).not.toBeChecked();
     expect(dialog.getByRole("checkbox",{name:/草稿.txt/})).not.toBeChecked();
     fireEvent.click(dialog.getByRole("checkbox",{name:/报价.txt/}));
@@ -212,6 +218,9 @@ it.each(["confirmed","retracted","changed","missing"])("群文件执行在确认
     expect(start).not.toHaveBeenCalled();
   } else {
     await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    if (scenario === "overlap" || scenario === "separate") {
+      expect(start.mock.calls[0][3].options.cwd).toBe(scenario === "overlap" ? null : "/workspace/a");
+    }
   }
   expect(creates).toEqual([creates[0],creates[0]]);
   expect(useProjectsStore.getState().projects[0].tasks).toHaveLength(1);
