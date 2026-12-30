@@ -182,6 +182,7 @@ it.each(["confirmed","retracted","changed","missing","overlap","separate"])("群
     const dialog = within(await screen.findByRole("dialog",{name:"交给 Echo 执行"}));
     expect(dialog.getByText(/仅本次任务/)).toBeVisible();
     expect(dialog.getByText(/验收后.*发布/)).toBeVisible();
+    expect(dialog.getByText(/本轮附件.*办公工具.*个人助理/)).toBeVisible();
     if (scenario === "overlap") expect(dialog.getByText(/与其他项目.*重叠.*独立任务目录/)).toBeVisible();
     if (scenario === "separate") expect(dialog.queryByText(/与其他项目.*重叠/)).toBeNull();
     expect(dialog.getByRole("checkbox",{name:/报价.txt/})).not.toBeChecked();

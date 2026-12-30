@@ -219,6 +219,7 @@ export function ProjectTasks(props: Props) {
         <small>工作目录 · {props.executionCwd || "新建独立任务目录"}</small>
         {props.teamWorkspaceOverlap && <small>{sharedWorkspaceWarning}</small>}
         <small>执行报告对项目成员可见。成果须送审，验收后再单独发布。</small>
+        {targetId && <small>团队任务可读取本轮附件并使用工作目录内的办公工具。需要终端、浏览器或外部连接器时，请通过个人助理另行交办。</small>}
         {!!chatFiles.length && <details className="project-task-choices" open>
           <summary>群附件 · 仅本次任务使用</summary>
           <div>{chatFiles.map(file => <label key={file.id}>
