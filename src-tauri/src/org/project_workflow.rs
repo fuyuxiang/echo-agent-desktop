@@ -136,6 +136,24 @@ impl TaskChatFiles {
         })
     }
 
+    fn check_binding(
+        &self,
+        current: Option<&ProjectSessionBinding>,
+        expert: bool,
+    ) -> Result<(), String> {
+        if current != Some(&self.binding) || expert {
+            return Err("群附件仅授权给原任务的 Echo 会话，不能转交专家".into());
+        }
+        Ok(())
+    }
+
+    fn check_session(&self, session: &str) -> Result<(), String> {
+        self.check_binding(
+            project_binding(session)?.as_ref(),
+            crate::agents_store::session_profile(session)?.is_some(),
+        )
+    }
+
     pub(crate) fn check_current(&self, app: &AppHandle, session: &str) -> Result<(), String> {
         if app
             .state::<OrgState>()
@@ -143,11 +161,10 @@ impl TaskChatFiles {
             .account_generation
             .load(Ordering::Acquire)
             != self.generation
-            || project_binding(session)?.as_ref() != Some(&self.binding)
         {
             return Err("群附件的组织账号或任务会话已变化，请重新核对".into());
         }
-        Ok(())
+        self.check_session(session)
     }
 
     fn write(&self, index: usize, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
@@ -226,9 +243,7 @@ pub(super) async fn stage_task_files(
     }
     let mut inputs = TaskChatFiles::new(binding, context.generation)?;
     for (position, file) in files.iter().enumerate() {
-        if project_binding(session)?.as_ref() != Some(binding) {
-            return Err(error.into());
-        }
+        inputs.check_session(session)?;
         let path = format!(
             "/api/v1/projects/{project_id}/tasks/{task_id}/chat-files/{}",
             file.file_id
@@ -251,7 +266,8 @@ pub(super) async fn stage_task_files(
         }
         let bytes = read_response_bounded(response, file.size, "任务群附件").await?;
         require_account_context(&state.inner, context).await?;
-        if bytes.len() as u64 != file.size || project_binding(session)?.as_ref() != Some(binding) {
+        inputs.check_session(session)?;
+        if bytes.len() as u64 != file.size {
             return Err(error.into());
         }
         let path = inputs.write(position + 1, &file.name, &bytes)?;
@@ -417,6 +433,19 @@ mod tests {
         assert!(task_files(&task, "actor").is_err());
         task["executionBusy"] = json!(false);
         assert!(task_files(&task, "actor").unwrap().is_empty());
+    }
+
+    #[test]
+    fn task_chat_files_reject_expert_sessions_even_when_binding_matches() {
+        let binding = ProjectSessionBinding {
+            account_id: "account".into(),
+            project_id: "project".into(),
+            task_id: Some("task".into()),
+        };
+        let inputs = TaskChatFiles::new(&binding, 1).unwrap();
+        assert!(inputs.check_binding(Some(&binding), false).is_ok());
+        assert!(inputs.check_binding(Some(&binding), true).is_err());
+        assert!(inputs.check_binding(None, false).is_err());
     }
 
     #[test]
