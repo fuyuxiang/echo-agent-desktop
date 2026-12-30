@@ -143,9 +143,27 @@ mod isolated {
             work
         };
         let mut cmd = sandbox(root, work, binary);
+        cmd.env_clear();
+        let office = binary == "office/soffice";
+        if office {
+            let profile = url::Url::from_directory_path(home.join("profile"))
+                .map_err(|_| io::ErrorKind::InvalidInput)?;
+            cmd.arg(format!("-env:UserInstallation={profile}"));
+            #[cfg(target_os = "macos")]
+            {
+                let fonts = work.join("fonts.conf");
+                std::fs::write(
+                    &fonts,
+                    concat!(
+                        "<fontconfig><dir>/System/Library/Fonts</dir><dir>/Library/Fonts</dir>",
+                        "<cachedir prefix=\"xdg\">fontconfig</cachedir></fontconfig>"
+                    ),
+                )?;
+                cmd.env("FONTCONFIG_FILE", fonts);
+            }
+        }
         cmd.args(args)
             .current_dir(work)
-            .env_clear()
             .env("HOME", home)
             .env("TMPDIR", home)
             .env("LANG", "C.UTF-8")
@@ -289,6 +307,23 @@ mod isolated {
                 .is_err());
         }
 
+        #[cfg(target_os = "macos")]
+        #[tokio::test]
+        async fn system_sandbox_cannot_connect_even_to_a_loopback_listener() {
+            let tmp = tempfile::tempdir().unwrap();
+            let work = tmp.path().canonicalize().unwrap();
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port().to_string();
+            let result = execute(
+                Path::new("/usr/bin"),
+                &work,
+                "nc",
+                &["-z", "-w", "1", "127.0.0.1", &port],
+            )
+            .await;
+            assert!(result.is_err());
+        }
+
         // Offline release test. The test-only root must contain the candidate
         // installation's tools. No environment override exists in production.
         #[tokio::test]
@@ -301,6 +336,24 @@ mod isolated {
             let pages = run(root, &pdf, "pdf", &[2], Some(2), None).await.unwrap();
             assert_eq!(pages.len(), 1);
             assert!(pages[0].data.starts_with("iVBOR"));
+            let doc = std::fs::read(std::env::var("ECHO_TEST_RENDER_WORD").unwrap()).unwrap();
+            let pages = run(root, &doc, "docx", &[2], None, Some("FIRSTSECOND"))
+                .await
+                .expect("sanitized Word page");
+            assert_eq!(pages.len(), 1);
+            assert!(run(root, &doc, "docx", &[1], None, Some("FIRSTSECRET"))
+                .await
+                .is_err());
+            let deck = std::fs::read(std::env::var("ECHO_TEST_RENDER_SLIDES").unwrap()).unwrap();
+            let slides = run(root, &deck, "pptx", &[1], Some(1), None)
+                .await
+                .expect("Impress sample");
+            let bytes = STANDARD.decode(&slides[0].data).unwrap();
+            let image = image::load_from_memory(&bytes).unwrap().into_rgb8();
+            let center = image.get_pixel(image.width() / 2, image.height() / 2);
+            let corner = image.get_pixel(5, 5);
+            assert!(center.0.iter().all(|c| *c < 120));
+            assert!(corner.0.iter().all(|c| *c > 190));
         }
     }
 }
