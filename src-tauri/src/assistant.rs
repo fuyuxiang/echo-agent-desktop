@@ -5034,6 +5034,26 @@ fn remember_project_source(session: &str, source: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn shared_execution_reads_only_the_bound_input_during_its_turn() {
+        use echo_agent_runtime::assistant_tools::shared_read;
+        let root = tempfile::tempdir().unwrap();
+        let selected = root.path().join("picked.txt");
+        let other = root.path().join("other.txt");
+        std::fs::write(&selected, "OK").unwrap();
+        std::fs::write(&other, "PRIVATE").unwrap();
+        let request = |path: &std::path::Path| json!({"target_file": path}).to_string();
+        let inputs = echo_agent_tools::desktop_outputs::bind_inputs(
+            "task-a", &[selected.to_string_lossy().into_owned()],
+        );
+        assert!(shared_read("task-a", &request(&selected)));
+        assert!(!shared_read("task-b", &request(&selected)));
+        assert!(!shared_read("task-a", &request(&other)));
+        assert!(!shared_read("task-a", r#"{"target_file":"picked.txt"}"#));
+        drop(inputs);
+        assert!(!shared_read("task-a", &request(&selected)));
+    }
+
+    #[test]
     fn dispatched_tasks_bind_the_permission_mode_shown_at_confirmation() {
         use crate::harness::permission_config::require_new_session_permission_preview;
         assert!(dispatch_preview("unknown", "任务").is_err());

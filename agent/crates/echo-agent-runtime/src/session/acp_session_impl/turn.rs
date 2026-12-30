@@ -929,7 +929,10 @@ impl SessionActor {
         } else {
             None
         };
+        // A shared task can be bound after the session was created. Derive the
+        // ceiling from the authoritative project context on every turn.
         let automation_mode = match automation_input.as_ref() {
+            _ if project_scope == Some(TEAM_PROJECT) => AutomationTurnMode::SharedTask,
             Some((mode, _)) if mode == "run" => AutomationTurnMode::Checkpoint,
             Some((mode, _)) if mode == "finish" => AutomationTurnMode::Finish,
             Some((mode, text)) if mode == "report" => AutomationTurnMode::ProjectReport(text),
@@ -3368,7 +3371,7 @@ impl SessionActor {
         let tool_prep_start = std::time::Instant::now();
         let (mut tool_definitions, mcp_wait_ms) = if automation_mode.text_only() {
             (Vec::new(), 0)
-        } else if let AutomationTurnMode::Lookup(scope) = automation_mode {
+        } else if automation_mode.direct_tools_only() {
             // Normal turns discover MCP via use_tool. Advertise the selected
             // queries directly here, without a general-purpose dispatcher.
             if !self.mcp_state.lock().await.is_initialized() {
@@ -3384,13 +3387,18 @@ impl SessionActor {
                 .and_then(|params| params.0.allowed_tool_names);
             defs.retain(|d| {
                 let name = d.function.name.as_str();
-                scheduled_lookup_allowed(scope, name)
-                    && (name == "web_search"
+                let eligible = match automation_mode {
+                    AutomationTurnMode::SharedTask => crate::assistant_tools::shared_task(name),
+                    AutomationTurnMode::Lookup(scope) => scheduled_lookup_allowed(scope, name),
+                    _ => false,
+                };
+                eligible
+                    && (matches!(name, "web_search" | "read_file")
                         || allowed
                             .as_ref()
                             .is_none_or(|names| names.contains(&d.function.name)))
             });
-            if defs.is_empty() {
+            if defs.is_empty() && automation_mode != AutomationTurnMode::SharedTask {
                 return Err(acp::Error::internal_error()
                     .data("没有可用的查询工具，请检查联网搜索或所选连接器的读取权限")
                     .into());
@@ -3629,7 +3637,7 @@ impl SessionActor {
                     }
                     tools
                 } else {
-                    if matches!(automation_mode, AutomationTurnMode::Lookup(_)) {
+                    if automation_mode.direct_tools_only() {
                         tool_definitions
                             .iter()
                             .cloned()
@@ -3740,7 +3748,7 @@ impl SessionActor {
             }
             // During schema correction only the synthetic final-output tool may run.
             let repairing_json = structured_output_retries > 0;
-            if matches!(automation_mode, AutomationTurnMode::Lookup(_)) {
+            if automation_mode.direct_tools_only() {
                 request.hosted_tools.clear();
                 request
                     .tools
@@ -4100,7 +4108,7 @@ impl SessionActor {
                 );
                 return Err(error.into());
             }
-            if matches!(automation_mode, AutomationTurnMode::Lookup(_))
+            if automation_mode.direct_tools_only()
                 && response.tool_calls().iter().any(|call| {
                     !tool_definitions
                         .iter()
@@ -4108,8 +4116,21 @@ impl SessionActor {
                 })
             {
                 return Err(acp::Error::internal_error()
-                    .data("本次定时任务只允许查询所选资料")
+                    .data(if automation_mode == AutomationTurnMode::SharedTask {
+                        "共享任务只允许读取本轮附件和在授权目录内制作办公成果"
+                    } else {
+                        "本次定时任务只允许查询所选资料"
+                    })
                     .into());
+            }
+            if automation_mode == AutomationTurnMode::SharedTask {
+                for call in response.tool_calls().iter().filter(|call| call.name == "read_file") {
+                    if !crate::assistant_tools::shared_read(&self.session_id_string(), &call.arguments) {
+                        return Err(acp::Error::internal_error()
+                            .data("共享任务只能读取本次选中的附件，请核对任务输入")
+                            .into());
+                    }
+                }
             }
             if (automation_mode.text_only() && !response.tool_calls().is_empty())
                 || (repairing_json
@@ -4530,6 +4551,7 @@ enum AutomationTurnMode<'a> {
     ProjectReport(&'a str),
     DocumentReport(&'a str),
     Lookup(&'a str),
+    SharedTask,
 }
 
 // Limit connectors to conventional query operations. Other integrations
@@ -4581,6 +4603,10 @@ fn scheduled_query_tools_are_scoped_to_one_source() {
 }
 
 impl<'a> AutomationTurnMode<'a> {
+    fn direct_tools_only(self) -> bool {
+        matches!(self, Self::Lookup(_) | Self::SharedTask)
+    }
+
     fn text_only(self) -> bool {
         matches!(self, Self::Finish) || self.report_text().is_some()
     }
