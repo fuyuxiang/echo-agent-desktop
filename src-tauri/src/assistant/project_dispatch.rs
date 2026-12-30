@@ -31,7 +31,22 @@ fn lookup(catalog: &[Destination], id: &str) -> Result<Destination, String> {
 pub(super) fn selected(session_id: &str, id: &str) -> Result<Destination, String> {
     let running = RUNNING.get_or_init(Default::default).lock().unwrap();
     let live = running.get(session_id).ok_or("当前回合已结束")?;
-    lookup(&live.projects, id)
+    let target = lookup(&live.projects, id)?;
+    if live
+        .projects
+        .iter()
+        .filter(|item| item.name.to_lowercase() == target.name.to_lowercase())
+        .count()
+        > 1
+        && !super::handoff::explicit_project(
+            session_id,
+            live.active.as_deref().ok_or("当前回合已结束")?,
+            id,
+        )
+    {
+        return Err("有多个同名项目，请列出候选编号并由用户在消息中指定 #项目编号".into());
+    }
+    Ok(target)
 }
 
 pub(crate) fn project_permission_label(session_id: &str, id: &str) -> Option<String> {

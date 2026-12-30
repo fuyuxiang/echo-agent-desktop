@@ -1,10 +1,12 @@
 //! Personal assistant state. The Runtime owns transcripts and executes turns;
 //! this module owns the channel scope, preferences and assistant operations.
 mod chat_history;
+mod handoff;
 mod legacy_chat;
 mod project_dispatch;
 mod project_query;
 
+pub(crate) use handoff::{register_inputs, verify_handoff_inputs};
 pub(crate) use project_dispatch::project_permission_label;
 
 use std::{
@@ -1368,6 +1370,7 @@ async fn checked_task(
 #[serde(
     rename_all = "camelCase",
     rename_all_fields = "camelCase",
+    deny_unknown_fields,
     tag = "kind"
 )]
 enum Action {
@@ -1451,6 +1454,8 @@ struct Proposal {
     action: Action,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     project: Option<project_dispatch::Destination>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    handoff: Option<handoff::Handoff>,
     #[serde(default)]
     audience: Option<String>,
     #[serde(default)]
@@ -1561,14 +1566,23 @@ pub(crate) struct ActionView {
     detail: String,
     status: &'static str,
     target: Option<String>,
+    files: Vec<String>,
 }
 
 #[tauri::command]
-pub(crate) fn assistant_actions(session_id: String) -> Result<Vec<ActionView>, String> {
+pub(crate) async fn assistant_actions(
+    app: AppHandle,
+    session_id: String,
+) -> Result<Vec<ActionView>, String> {
+    check_send_access(&app, &session_id, None).await?;
     Ok(read_store()?
         .actions
         .into_iter()
-        .filter(|item| item.session_id == session_id && !expired(item))
+        .filter(|item| {
+            item.session_id == session_id
+                && !expired(item)
+                && item.audience.as_deref().unwrap_or("local") == "local"
+        })
         .map(|item| {
             let (status, target) = match item.progress {
                 ActionProgress::Pending => ("pending", None),
@@ -1601,6 +1615,12 @@ pub(crate) fn assistant_actions(session_id: String) -> Result<Vec<ActionView>, S
                 ),
             };
             ActionView {
+                files: item
+                    .handoff
+                    .as_ref()
+                    .filter(|_| status == "pending")
+                    .and_then(|handoff| handoff.names(&session_id, "local").ok())
+                    .unwrap_or_default(),
                 id: item.id,
                 title: item.title,
                 detail: item.detail,
@@ -1613,16 +1633,24 @@ pub(crate) fn assistant_actions(session_id: String) -> Result<Vec<ActionView>, S
 
 fn expired(action: &Proposal) -> bool {
     matches!(action.progress, ActionProgress::Pending)
-        && chrono::Utc::now()
+        && (action.handoff.as_ref().is_some_and(|handoff| {
+            handoff
+                .files(
+                    &action.session_id,
+                    action.audience.as_deref().unwrap_or("local"),
+                )
+                .is_err()
+        }) || chrono::Utc::now()
             .timestamp()
             .saturating_sub(action.created_at)
-            > 30 * 60
+            > 30 * 60)
 }
 
 fn propose(
     scope: &Conversation,
     action: Action,
     project: Option<project_dispatch::Destination>,
+    handoff: Option<handoff::Handoff>,
     title: String,
     detail: String,
 ) -> Result<Proposal, String> {
@@ -1630,9 +1658,19 @@ fn propose(
     let session_id = scope.session_id.clone().ok_or("助理会话尚未就绪")?;
     update(|store| {
         store.actions.retain(|action| !expired(action));
+        if handoff.is_some()
+            && store.actions.iter().any(|previous| {
+                previous.session_id == session_id
+                    && previous.handoff.is_some()
+                    && matches!(previous.progress, ActionProgress::Pending)
+            })
+        {
+            return Err("本轮已有附件交办等待本人确认，请勿重复发起".into());
+        }
         if let Some(previous) = store.actions.iter().find(|previous| {
             previous.session_id == session_id
                 && previous.project == project
+                && previous.handoff == handoff
                 && previous.title == title
                 && previous.detail == detail
                 && previous.audience.as_deref().unwrap_or("local") == scope.audience
@@ -1651,6 +1689,7 @@ fn propose(
             created_at: chrono::Utc::now().timestamp(),
             action,
             project,
+            handoff,
             audience: Some(scope.audience.clone()),
             progress: ActionProgress::Pending,
             weixin_presented: false,
@@ -1666,8 +1705,17 @@ pub(crate) async fn assistant_resolve_action(
     session_id: String,
     id: String,
     approve: bool,
+    attachment_indices: Option<Vec<usize>>,
 ) -> Result<String, String> {
-    resolve_action(&app, Some(&session_id), None, &id, approve).await
+    resolve_action(
+        &app,
+        Some(&session_id),
+        None,
+        &id,
+        approve,
+        attachment_indices.as_deref(),
+    )
+    .await
 }
 
 pub(crate) async fn resolve_action(
@@ -1676,6 +1724,7 @@ pub(crate) async fn resolve_action(
     audience: Option<&str>,
     id: &str,
     approve: bool,
+    attachment_indices: Option<&[usize]>,
 ) -> Result<String, String> {
     let lookup = |store: &Store| -> Result<(usize, Conversation), String> {
         let mut matches = store
@@ -1694,9 +1743,7 @@ pub(crate) async fn resolve_action(
                     .find(|scope| scope.session_id.as_deref() == Some(&item.session_id))
                     .and_then(|scope| {
                         let scope = with_audience(scope.clone(), item.audience.as_deref());
-                        audience
-                            .is_none_or(|audience| audience == scope.audience)
-                            .then_some((index, scope))
+                        (audience.unwrap_or("local") == scope.audience).then_some((index, scope))
                     })
             });
         let result = matches.next().ok_or("助理操作已失效或无法确认")?;
@@ -1718,8 +1765,19 @@ pub(crate) async fn resolve_action(
             return Err("助理操作的授权范围已变化".into());
         }
         let item = &mut store.actions[index];
-        if audience.is_some() && !item.weixin_presented {
+        if audience.is_some() && session_id.is_none() && !item.weixin_presented {
             return Err("请在桌面查看并确认这项操作".into());
+        }
+        if let Some(handoff) = &mut item.handoff {
+            if approve {
+                handoff.confirm(
+                    &item.session_id,
+                    &scope.audience,
+                    attachment_indices.unwrap_or_default(),
+                )?;
+            }
+        } else if attachment_indices.is_some() {
+            return Err("该操作没有待交办的附件".into());
         }
         match item.progress {
             ActionProgress::Pending if approve => item.progress = ActionProgress::Approved,
@@ -1755,6 +1813,13 @@ pub(crate) async fn resolve_action(
         return Ok(status.into());
     }
 
+    if proposal.handoff.is_some() {
+        check_send_access(app, scope_id, audience).await?;
+        if let Err(error) = handoff::checked_files(app, &proposal, &scope) {
+            finish_action(&proposal, &error, None)?;
+            return Err(error);
+        }
+    }
     let checkpoint = match &proposal.progress {
         ActionProgress::Ready { dispatch } => Some(dispatch),
         ActionProgress::Creating { process, dispatch } => {
@@ -1974,7 +2039,7 @@ async fn execute_action(
             let project_id = prepared.as_ref().map(|item| item.local_id.clone());
             let cwd = project_dispatch::workspace(app, &cwd, prepared.as_ref())?;
             check_catalog_audience(scope)?;
-            let prompt = Uuid::now_v7().to_string();
+            let prompt = handoff::prompt_id(proposal);
             let id = commands::agent_new_session_with_reservation(
                 app.clone(),
                 state,
@@ -2361,7 +2426,7 @@ async fn stage_dispatch(
 ) -> Result<String, String> {
     let checkpoint = DispatchCheckpoint {
         target,
-        prompt: Uuid::now_v7().to_string(),
+        prompt: handoff::prompt_id(proposal),
     };
     action_progress(
         proposal,
@@ -2391,22 +2456,33 @@ async fn dispatch(
     if let Some(auth) = &auth {
         auth.check_task(app, target)?;
     }
-    action_progress(
+    let attachments = handoff::stage(app, proposal, scope, target)?;
+    let count = attachments.len();
+    let input_receipt = if count > 0 {
+        format!("随附 {count} 个已选附件，仅本人可见。")
+    } else {
+        String::new()
+    };
+    if let Err(error) = action_progress(
         proposal,
         ActionProgress::Sending {
             process: action_process_id(),
             dispatch: checkpoint.clone(),
         },
-    )?;
+    ) {
+        handoff::discard(&attachments);
+        return Err(error);
+    }
     if let Some(auth) = &auth {
         if let Err(error) = crate::weixin::submit_assistant_prompt(
             app,
             auth,
             target,
             text,
-            Vec::new(),
+            attachments.clone(),
             checkpoint.prompt.clone(),
         ) {
+            handoff::discard(&attachments);
             action_progress(
                 proposal,
                 ActionProgress::Ready {
@@ -2424,7 +2500,7 @@ async fn dispatch(
                 app.state::<HarnessState>(),
                 checkpoint.target,
                 text,
-                None,
+                Some(attachments),
                 None,
                 Some(checkpoint.prompt.clone()),
                 None,
@@ -2453,12 +2529,12 @@ async fn dispatch(
             "可在项目中查看进展。"
         };
         return Ok(format!(
-            "已向{label}提交任务 #{}。{follow_up}",
+            "已向{label}提交任务 #{}。{input_receipt}{follow_up}",
             crate::weixin::short_id(&target)
         ));
     }
     Ok(format!(
-        "已受理任务 #{target} 的提交请求，请在原任务查看执行结果"
+        "已受理任务 #{target} 的提交请求。{input_receipt}请在原任务查看执行结果"
     ))
 }
 
@@ -2483,16 +2559,16 @@ pub(crate) fn tools() -> Vec<Value> {
         ),
         schema(
             "assistant_tasks",
-            "Use projects=true to list current projects, including empty projects, their IDs, scope and canDispatch. Query again in the current turn before starting work in a named project. Otherwise search tasks by title or content, inspect a task, or filter by status (working or waiting). Use real session IDs for task operations.",
+            "Use projects=true to list current projects, including empty ones, IDs, scope and canDispatch. Add projectStats=true only for aggregate questions to get verified task counts per project. Report incomplete coverage, never infer totals from search snippets. Query the current directory before starting work. Otherwise search or inspect tasks by real session ID or status (working or waiting).",
             json!({
-                "query": {"type":"string"}, "target": {"type":"string"}, "status": {"type":"string"},
+                "query": {"type":"string"}, "target": {"type":"string"}, "status": {"type":"string"}, "projectStats":{"type":"boolean"},
                 "workspaces": {"type":"boolean"}, "watches": {"type":"boolean"}, "schedules":{"type":"boolean"}, "archived":{"type":"boolean"}, "memories":{"type":"boolean"}, "projects":{"type":"boolean"}
             }),
             &[],
         ),
         schema(
             "assistant_task_action",
-            "Perform the requested task operation. For a new task in a project use kind=new, the exact projectId from assistant_tasks(projects=true) and the complete task text. Omit cwd to use the project's own workspace. This starts private work even in team projects. Never publish or assign to members. Clarify ambiguous names. Do not substitute an independent task. Report the actual tool receipt.",
+            "Perform the requested task operation. For new project work use kind=new, the exact projectId from assistant_tasks(projects=true) and the task text. Omit cwd to use the project's workspace. Only start private work. Never publish or assign to members. Clarify ambiguous names. For new and continue, the host handles current-turn attachment selection with the user. Never pass paths or attachment contents in text. Report the actual receipt.",
             json!({
                 "kind":{"enum":["new","continue","stop","pause","rename","archive","pin","watch","unwatch","watchFile","unwatchFile","schedule","unschedule","restore","linkProject","remember","forget"]},
                 "target":{"type":"string"}, "cwd":{"type":"string"}, "text":{"type":"string"}, "title":{"type":"string"},
@@ -2531,12 +2607,12 @@ pub(crate) async fn call_tool(
     name: &str,
     args: &Value,
 ) -> Result<Value, String> {
-    let audience = RUNNING
+    let (audience, origin_prompt) = RUNNING
         .get_or_init(Default::default)
         .lock()
         .unwrap()
         .get(session_id)
-        .map(|live| live.weixin_audience.clone())
+        .and_then(|live| Some((live.weixin_audience.clone(), live.active.clone()?)))
         .ok_or("当前回合已结束")?;
     let scope = conversation_for_operation(session_id, audience.as_deref())?;
     if !conversation_scope_current(app, &scope).await? {
@@ -2589,14 +2665,55 @@ pub(crate) async fn call_tool(
                 _ => None,
             };
             let (title, detail) = action_details(app, &scope, &action, project.as_ref()).await?;
-            let proposal = propose(&scope, action, project, title, detail)?;
+            if live_prompt(session_id).as_ref() != Some(&origin_prompt) {
+                return Err("当前回合已变化，操作未执行".into());
+            }
+            let handoff =
+                handoff::Handoff::prepare(session_id, &origin_prompt, &scope.audience, &action)?;
+            let proposal = propose(&scope, action, project, handoff, title, detail)?;
+            if let Some(handoff) = &proposal.handoff {
+                if scope.audience == "local" {
+                    app.emit("assistant://handoff", session_id)
+                        .map_err(|e| e.to_string())?;
+                } else {
+                    let files = handoff.names(session_id, &scope.audience)?;
+                    crate::weixin::request_handoff(
+                        &scope.audience,
+                        session_id,
+                        &proposal.id,
+                        &proposal.title,
+                        &proposal.detail,
+                        &files,
+                    )?;
+                    update(|store| {
+                        let item = store
+                            .actions
+                            .iter_mut()
+                            .find(|item| item.id == proposal.id && item.session_id == session_id)
+                            .ok_or("交办申请已失效")?;
+                        item.weixin_presented = true;
+                        Ok(())
+                    })?;
+                }
+                return Ok(
+                    json!({"status":"pending","message":"已请求本人选择本轮附件，等待原入口确认，任务尚未提交。请勿重复发起。"}),
+                );
+            }
             // Runtime already gates use_tool/MCPTool through the ordinary
             // session permission policy before reaching this service. Keep the
             // durable checkpoint/deduplication, without a second UI approval.
             if !has_live_prompt(session_id) {
                 return Err("当前回合已结束，操作未执行".into());
             }
-            let message = resolve_action(app, Some(session_id), None, &proposal.id, true).await?;
+            let message = resolve_action(
+                app,
+                Some(session_id),
+                audience.as_deref(),
+                &proposal.id,
+                true,
+                None,
+            )
+            .await?;
             Ok(json!({"message": message}))
         }
         "assistant_audio" => {
@@ -2965,7 +3082,8 @@ async fn task_context(
     if args.get("projects").and_then(Value::as_bool) == Some(true) {
         let session = scope.session_id.as_deref().ok_or("助理会话已失效")?;
         let prompt = live_prompt(session).ok_or("当前回合已结束")?;
-        let (projects, targets) = project_query::catalog_metadata(app).await?;
+        let (projects, targets) =
+            project_query::catalog_metadata(app, args["projectStats"] == true).await?;
         let sources = targets
             .iter()
             .filter_map(|item| item.team.clone())
@@ -3645,6 +3763,7 @@ pub(crate) fn clear_running() {
         .lock()
         .unwrap()
         .clear();
+    handoff::invalidate(None);
 }
 
 pub(crate) fn post_prompt<T>(
@@ -3726,6 +3845,11 @@ pub(crate) fn settle_posting(
             || (status == "stopped" && live.active.as_deref() == Some(prompt))
         {
             return;
+        }
+    }
+    if status != "completed" {
+        if let Some(token) = live.posted.get(prompt) {
+            handoff::invalidate(Some(*token));
         }
     }
     if let Some(terminal) = live.settle(prompt, status) {
@@ -5394,6 +5518,24 @@ mod tests {
         assert_eq!(std::fs::read(recovered.delivery.path).unwrap(), original);
         std::fs::write(part2, b"of changed").unwrap();
         assert!(merge_parts(directory.path(), "task", &paths).is_err());
+    }
+
+    #[test]
+    fn assistant_dispatch_requests_host_selection_and_rejects_model_paths() {
+        let description = tools()
+            .into_iter()
+            .find(|tool| tool["name"] == "assistant_task_action")
+            .unwrap();
+        assert!(description["description"]
+            .as_str()
+            .unwrap()
+            .contains("attachment selection"));
+        for action in [
+            json!({"kind":"new","projectId":"project","text":"review","attachments":["/other/secret"]}),
+            json!({"kind":"continue","target":"task","text":"review","attachmentIndices":[1]}),
+        ] {
+            assert!(serde_json::from_value::<Action>(action).is_err());
+        }
     }
 
     #[test]
