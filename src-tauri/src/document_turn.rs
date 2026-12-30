@@ -92,6 +92,16 @@ struct Reading {
     render_bytes: Option<String>,
     render_text: Option<String>,
     page_count: Option<u32>,
+    totals: Option<Value>,
+}
+
+impl Reading {
+    fn take_totals(&mut self, count: usize, index: usize) -> Option<Value> {
+        if count == 2 && index == 0 && self.allow_transfer && !self.parts.is_empty() {
+            return self.totals.take();
+        }
+        None
+    }
 }
 
 impl Embedded {
@@ -307,6 +317,7 @@ impl Request {
             12 / files.len()
         };
         let mut data = Materials::default();
+        let mut prior_totals: Option<Value> = None;
         for (i, input) in files.iter().enumerate() {
             authorize()?;
             let path = Path::new(&input.path);
@@ -322,7 +333,8 @@ impl Request {
                 && (!word || enabled("ECHO_WORD_PAGE_RENDER"))
                 && crate::document_render::ready(name);
             let metadata = json!({"name":name,"question":question,"full":self.full,"mode":self.mode,
-                "maxImages":per_file,"render":render,"multiFile":files.len()>1});
+                "maxImages":per_file,"render":render,"multiFile":files.len()>1,
+                "tablePair":files.len()==2 && (i==0 || prior_totals.is_some()), "priorTotals":prior_totals.take()});
             let bytes = read_snapshot(input)?;
             let result = crate::document_reader::read(app, &metadata, &bytes).await;
             let mut reading: Reading = match result {
@@ -388,6 +400,7 @@ impl Request {
                     _ => reading.notices.push("转换失败，未核对整页。".into()),
                 }
             }
+            prior_totals = reading.take_totals(files.len(), i);
             data.append(i + 1, files.len(), reading, per_file)?;
         }
         authorize()?;
@@ -532,6 +545,19 @@ mod tests {
         assert_eq!(read_snapshot(&input).unwrap(), b"old");
         std::fs::write(&path, b"new").unwrap();
         assert!(read_snapshot(&input).is_err());
+    }
+
+    #[test]
+    fn only_carries_totals_from_a_transferable_first_table_in_this_pair() {
+        let mut reading: Reading = serde_json::from_value(json!({"allowTransfer":true,"parts":[{"text":"金额 42"}],
+            "notices":[],"images":[],"renderPages":[],"totals":[{"heading":"金额","value":"42","range":"A2:A3"}]})).unwrap();
+        assert_eq!(reading.take_totals(2, 0).unwrap()[0]["value"], "42");
+        assert!(reading.take_totals(2, 0).is_none());
+        reading.totals = Some(json!([]));
+        assert!(reading.take_totals(2, 1).is_none());
+        assert!(reading.take_totals(3, 0).is_none());
+        reading.allow_transfer = false;
+        assert!(reading.take_totals(2, 0).is_none());
     }
 
     #[test]
