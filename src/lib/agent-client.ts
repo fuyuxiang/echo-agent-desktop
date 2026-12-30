@@ -1216,6 +1216,26 @@ export async function providersTestSavedModelConnection(modelId: string): Promis
   await invoke<void>("providers_test_saved_model_connection", { modelId });
 }
 
+export interface DocumentCapabilities {
+  planner: boolean;
+  directVision: boolean;
+  revision: string;
+  recipient: string;
+  source: "gateway" | "local";
+  status: "unknown" | "verified" | "unsupported" | "temporary";
+  checkedAt?: number | null;
+  maxImages: number;
+  scopedPdf: boolean;
+}
+
+export function documentCapabilities(modelId: string) {
+  return invoke<DocumentCapabilities>("document_capabilities", { modelId });
+}
+
+export function probeDocumentModel(modelId: string, revision: string) {
+  return invoke<DocumentCapabilities>("probe_document_model", { modelId, revision });
+}
+
 // ---------- skills (echo.agent/skills/*) ----------
 
 /** List all skills EchoAgent has discovered (user / project / bundled scopes). */
