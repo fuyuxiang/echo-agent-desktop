@@ -27,7 +27,7 @@ export async function loadOfficePreview(filename: string, content: string, signa
 async function loadPresentation(bytes: Uint8Array, files: Record<string, Uint8Array>, signal: AbortSignal): Promise<OfficePreview> {
   const [pptx, renderer] = await Promise.all([import('@office-kit/pptx'), import('@office-kit/pptx-preview')]);
   throwIfAborted(signal);
-  const document = await pptx.loadPresentation(bytes);
+  const document = await pptx.loadPresentation(await withoutExternalRelationships(bytes, files));
   throwIfAborted(signal);
   const slides = pptx.getSlides(document);
   if (!slides.length || slides.length > 300) throw new Error('演示文稿为空或超过 300 页预览上限');
@@ -38,18 +38,26 @@ async function loadPresentation(bytes: Uint8Array, files: Record<string, Uint8Ar
   const rels = xmlPart(files, 'ppt/_rels/presentation.xml.rels');
   const targets = new Map(rels ? xmlNodes(rels, 'Relationship').filter(r => r.getAttribute('TargetMode') !== 'External').map(r => [r.getAttribute('Id'), r.getAttribute('Target') ?? '']) : []);
   const order = presentation ? xmlNodes(presentation, 'sldId').map(n => n.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id') ?? n.getAttribute('r:id')) : [];
-  const pages: OfficePage[] = slides.map((_, index) => {
-    const target = targets.get(order[index]) ?? `slides/slide${index + 1}.xml`;
-    const name = new URL(target, 'https://office.invalid/ppt/').pathname.slice(1);
+  if (order.length !== slides.length) throw new Error('幻灯片页数与放映顺序不一致');
+  const visible: number[] = [];
+  const pages: OfficePage[] = [];
+  for (const [index, id] of order.entries()) {
+    const target = id && targets.get(id);
+    if (!target || !/^(?:\/ppt\/)?slides\/[^/]+\.xml$/i.test(target)) throw new Error('无法核对幻灯片关系');
+    const name = target.startsWith('/') ? target.slice(1) : 'ppt/' + target;
     const xml = xmlPart(files, name);
-    const lines = xml ? xmlNodes(xml, 'p').map(p => xmlNodes(p, 't').map(t => t.textContent ?? '').join('')).filter(Boolean) : [];
-    const slideText = xml ? readSlideText(xml, name) : [];
-    return { label: lines[0]?.slice(0, 60) || `幻灯片 ${index + 1}`, width, height, text: lines.join('\n'), slideText };
-  });
+    if (!xml) throw new Error('幻灯片内容缺失');
+    if (/^(0|false|off)$/i.test(xml.documentElement.getAttribute('show') ?? '')) continue;
+    const lines = xmlNodes(xml, 'p').map(p => xmlNodes(p, 't').map(t => t.textContent ?? '').join('')).filter(Boolean);
+    visible.push(index);
+    pages.push({ label: lines[0]?.slice(0, 60) || '幻灯片 ' + visible.length, width, height,
+      text: lines.join('\n'), slideText: readSlideText(xml, name) });
+  }
+  if (!pages.length) throw new Error('没有可见幻灯片');
   const cache = new Map<number, PageVisual>();
   return { kind: 'pptx', pages, notes: [], async pageVisual(index) {
     throwIfAborted(signal);
-    if (!cache.has(index)) cache.set(index, { svg: renderer.renderSlideToSvg(document, slides[index]), width, height });
+    if (!cache.has(index)) cache.set(index, { svg: renderer.renderSlideToSvg(document, slides[visible[index]]), width, height });
     return cache.get(index)!;
   }, async pageText(index) { return pages[index]?.text ?? ''; }, dispose() { cache.clear(); } };
 }
