@@ -103,6 +103,23 @@ it("rechecks account boundaries before claim and never repeats uncertain starts"
   await processExecutionGrant(key, start);
   expect(start).toHaveBeenCalledTimes(1);
 });
+it("离线时保留有效授权，恢复后重新核对群文件和有效期，只执行一次", async () => {
+  snapshot.tasks[0].publishedDocument = doc;
+  snapshot.projectTaskChatFiles = true;
+  task.chatFileInputs = [{messageId:"m",revision:2,fileId:"f",name:"报告.md",mime:"text/markdown",size:10}];
+  const start = vi.fn<StartTeamWork>().mockResolvedValue("session");
+  for (const expires of [true, false]) {
+    await authorizeExecution("team","local",task,"model-A");
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("离线"));
+    await processExecutionGrant(key,start);
+    expect(localApproval(key)?.id).toBe(key);
+    expect(start).not.toHaveBeenCalled();
+    if (expires) task.executionGrant!.expiresAt = Date.now()-1;
+    await Promise.all([processExecutionGrant(key,start), processExecutionGrant(key,start)]);
+    expect(localApproval(key)).toBeUndefined();
+    expect(start).toHaveBeenCalledTimes(expires ? 0 : 1);
+  }
+});
 it("does not launch after a local project was unlinked", async () => {
   snapshot.tasks[0].publishedDocument = doc;
   useProjectsStore.setState({projects:[]});
