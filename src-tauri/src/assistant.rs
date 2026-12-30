@@ -41,6 +41,16 @@ static SEND_LOCKS: OnceLock<
     Mutex<std::collections::HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
 > = OnceLock::new();
 static OPEN_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+// MCP discovery can run before agent_new_session returns. The serialized
+// opener reserves the specific native session ID during that interval.
+static OPENING: Mutex<Option<String>> = Mutex::new(None);
+
+struct Opening;
+impl Drop for Opening {
+    fn drop(&mut self) {
+        *OPENING.lock().unwrap() = None;
+    }
+}
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -441,6 +451,26 @@ pub(crate) fn is_assistant_session(session_id: &str) -> bool {
     })
 }
 
+fn matches_tool_scope(
+    scope: &Conversation,
+    session_id: &str,
+    cwd: &Path,
+    opening: Option<&str>,
+) -> bool {
+    scope.audience == "local"
+        && scope.session_id.as_deref().or(opening) == Some(session_id)
+        && Path::new(&scope.cwd) == cwd
+}
+
+pub(crate) fn tool_scope(session_id: &str, cwd: &Path) -> bool {
+    is_workspace(cwd)
+        && read_store().is_ok_and(|store| {
+            active_conversation(&store).is_some_and(|scope| {
+                matches_tool_scope(scope, session_id, cwd, OPENING.lock().unwrap().as_deref())
+            })
+        })
+}
+
 pub(crate) fn is_current_conversation(session_id: &str) -> bool {
     current_session("local").is_ok_and(|id| id.as_deref() == Some(session_id))
 }
@@ -684,7 +714,8 @@ pub(crate) async fn open(app: &AppHandle) -> Result<SessionSummary, String> {
     crate::weixin::ensure_runtime(app).await?;
     let state = app.state::<HarnessState>();
     let model = commands::assistant_default_model_id(app, &state).await?;
-    let id = commands::agent_new_session(
+    let _opening = Opening;
+    let id = commands::agent_new_session_with_reservation(
         app.clone(),
         state,
         cwd.clone(),
@@ -693,6 +724,11 @@ pub(crate) async fn open(app: &AppHandle) -> Result<SessionSummary, String> {
         None,
         None,
         None,
+        Some(format!("assistant:{cwd}")),
+        |session_id| {
+            *OPENING.lock().unwrap() = Some(session_id.into());
+            Ok(())
+        },
     )
     .await?;
     update(|store| {
@@ -2615,6 +2651,12 @@ pub(crate) async fn call_tool(
         .and_then(|live| Some((live.weixin_audience.clone(), live.active.clone()?)))
         .ok_or("当前回合已结束")?;
     let scope = conversation_for_operation(session_id, audience.as_deref())?;
+    let cwd = app.state::<HarnessState>().session_workspace(session_id)?;
+    if !tool_scope(session_id, &cwd)
+        || !echo_agent_runtime::assistant_tools::allowed(&format!("echoagent-office__{name}"))
+    {
+        return Err("当前会话无权调用此助理工具".into());
+    }
     if !conversation_scope_current(app, &scope).await? {
         return Err("微信或组织项目范围已变化".into());
     }
@@ -5518,6 +5560,32 @@ mod tests {
         assert_eq!(std::fs::read(recovered.delivery.path).unwrap(), original);
         std::fs::write(part2, b"of changed").unwrap();
         assert!(merge_parts(directory.path(), "task", &paths).is_err());
+    }
+
+    #[test]
+    fn only_the_registered_session_can_discover_personal_tools() {
+        let cwd = Path::new("/assistant/123");
+        let mut scope = Conversation {
+            audience: "local".into(),
+            cwd: cwd.to_string_lossy().into_owned(),
+            session_id: None,
+            shared_project_sources: vec![],
+            catalog_sources: vec![],
+        };
+        assert!(!matches_tool_scope(&scope, "task", cwd, None));
+        assert!(matches_tool_scope(&scope, "echo", cwd, Some("echo")));
+        assert!(!matches_tool_scope(&scope, "task", cwd, Some("echo")));
+        scope.session_id = Some("echo".into());
+        assert!(matches_tool_scope(&scope, "echo", cwd, None));
+        assert!(!matches_tool_scope(&scope, "task", cwd, Some("task")));
+        assert!(!matches_tool_scope(
+            &scope,
+            "echo",
+            Path::new("/other"),
+            None
+        ));
+        scope.audience = "retired-local:echo".into();
+        assert!(!matches_tool_scope(&scope, "echo", cwd, None));
     }
 
     #[test]
