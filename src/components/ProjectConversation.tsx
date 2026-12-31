@@ -6,6 +6,7 @@ import type { ProjectEchoCapabilities } from "@/lib/team-project-client";
 import { extractFilesFromClipboard } from "@/lib/clipboard-paste";
 import { useElementSize } from "@/lib/use-element-size";
 import { ChatFileDrafts, ChatFileLabel, ChatImageDialog, ChatMessageFile, useChatEchoInputs, useProjectFileDrop } from "./ProjectChatFiles";
+import { ProjectDocumentReceipts } from "./ProjectDocumentReceipts";
 import { DocumentReadingMode } from "./DocumentReadingMode";
 import { useProjectDocuments } from "./useProjectDocuments";
 import { documentRequest } from "@/lib/project-document-request";
@@ -761,6 +762,7 @@ export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnable
                   </InlineButton>)}
                 </div>}
                 {!message.retracted && message.text && <div className="project-conversation__text" data-reading-selection=""><MessageText kind={message.author.kind} text={message.text} /></div>}
+                {message.documentReceipts?.length ? <ProjectDocumentReceipts message={message} history={history} /> : null}
                 {own && !message.retracted && message.echoCancelled && <small className="project-conversation__status" role="status">
                   Echo 已停止本次处理。请核对权限、来源和模型设置后重新发送。
                 </small>}

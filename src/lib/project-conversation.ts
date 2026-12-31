@@ -26,6 +26,26 @@ export interface ProjectChatAttachment {
   version?: number;
 }
 
+export interface ProjectDocumentReceipt {
+  messageId: string;
+  fileId: string;
+  revision: number;
+  title: string;
+  model: string;
+  requestedPages?: number[];
+  textPages: number[];
+  textLocations?: string[];
+  textSent: boolean;
+  images: Array<{
+    form: "pageImage" | "embeddedImage";
+    page: number;
+    prepared: boolean;
+    sent: boolean;
+    checked: boolean;
+  }>;
+  gaps: string[];
+}
+
 export interface ProjectChatMessage {
   id: string;
   sequence: number;
@@ -38,6 +58,7 @@ export interface ProjectChatMessage {
   attachments?: ProjectChatAttachment[];
   files?: ChatFile[];
   attachmentAnalysis?: true;
+  documentReceipts?: ProjectDocumentReceipt[];
   echoCancelled?: boolean;
   missingDocuments?: boolean;
   revision?: number;
