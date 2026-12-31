@@ -1168,6 +1168,7 @@ pub fn run() {
             org::org_sync_model_config,
             org::org_bootstrap,
             org::org_project_request,
+            org::project_workflow::projects_review_revision,
             org::project_workflow::org_project_submit_delivery,
             org::project_workflow::org_project_read_chat_image,
             org::project_workflow::org_project_save_chat_file,

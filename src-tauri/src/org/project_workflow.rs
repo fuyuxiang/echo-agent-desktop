@@ -14,12 +14,91 @@ fn delivery_path(project: &str, task: &str, delivery: Option<&str>) -> Result<St
     Ok(path)
 }
 
+fn review_file(
+    access: &crate::shell_fs::FilesystemAccess,
+    path: &Path,
+    cwd: Option<&str>,
+) -> Result<PathBuf, String> {
+    if path.is_absolute() {
+        return access.require_authorized_file(path);
+    }
+    let root = access.require_workspace(cwd.ok_or("成果相对路径缺少执行目录")?)?;
+    let file = access.require_authorized_file(&root.join(path))?;
+    if !file.starts_with(root) {
+        return Err("成果不在本次执行目录内，请重新选择文件".into());
+    }
+    Ok(file)
+}
+
+fn review_revision(path: &Path) -> Result<String, String> {
+    let file = crate::shell_fs::open_regular_file_no_follow(path)?;
+    let size_error = "送审文件超过大小限制（最大 100MB）";
+    if file
+        .metadata()
+        .map_err(|e| format!("无法核对成果大小：{e}"))?
+        .len()
+        > MAX_DOCUMENT_UPLOAD_BYTES
+    {
+        return Err(size_error.into());
+    }
+    let mut digest = Sha256::new();
+    let size = std::io::copy(&mut file.take(MAX_DOCUMENT_UPLOAD_BYTES + 1), &mut digest)
+        .map_err(|e| format!("无法核对成果版本：{e}"))?;
+    if size > MAX_DOCUMENT_UPLOAD_BYTES {
+        return Err(size_error.into());
+    }
+    Ok(hex::encode(digest.finalize()))
+}
+
+#[tauri::command]
+pub async fn projects_review_revision(
+    filesystem: State<'_, crate::shell_fs::FilesystemAccess>,
+    path: String,
+    cwd: Option<String>,
+) -> Result<String, String> {
+    let file = review_file(&filesystem, Path::new(&path), cwd.as_deref())?;
+    tokio::task::spawn_blocking(move || review_revision(&file))
+        .await
+        .map_err(|e| format!("无法核对成果版本：{e}"))?
+}
+
+async fn delivery_upload(
+    path: PathBuf,
+    expected: Option<String>,
+) -> Result<MultipartUpload, String> {
+    let max_bytes = MAX_DOCUMENT_UPLOAD_BYTES;
+    let label = "送审文件";
+    let Some(expected) = expected else {
+        return Ok(MultipartUpload::File {
+            path,
+            max_bytes,
+            label,
+        });
+    };
+    // Freeze one checked buffer across authentication retries. Do not reopen
+    // the path after verification or transmit the local revision as a field.
+    tokio::task::spawn_blocking(move || {
+        let data = crate::shell_fs::read_regular_file_bounded(&path, max_bytes)?;
+        if hex::encode(Sha256::digest(&data)) != expected {
+            return Err("送审文件内容已变化，请重新预览并确认本次提交。".to_owned());
+        }
+        Ok(MultipartUpload::Bytes {
+            bytes: data.into(),
+            max_bytes,
+            label,
+        })
+    })
+    .await
+    .map_err(|e| format!("无法准备送审文件：{e}"))?
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeliveryUpload {
     project_id: String,
     task_id: String,
     file_path: String,
+    expected_file_revision: Option<String>,
     expected_revision: u64,
     client_request_id: String,
     note: Option<String>,
@@ -40,6 +119,7 @@ pub async fn org_project_submit_delivery(
         .and_then(|n| n.to_str())
         .ok_or("文件名无效")?
         .to_owned();
+    let upload = delivery_upload(path, request.expected_file_revision).await?;
     let mut fields = vec![
         (
             "expectedRevision".into(),
@@ -55,11 +135,7 @@ pub async fn org_project_submit_delivery(
         &endpoint,
         &fields,
         &name,
-        &MultipartUpload::File {
-            path,
-            max_bytes: MAX_DOCUMENT_UPLOAD_BYTES,
-            label: "送审文件",
-        },
+        &upload,
         Some(&context),
     )
     .await
@@ -636,5 +712,78 @@ mod tests {
         assert!(check_input(&data, "a", "d", 2).is_err());
         data["role"] = json!("viewer");
         assert!(check_input(&data, "t", "d", 2).is_err());
+    }
+}
+
+#[cfg(test)]
+mod review_revision_tests {
+    use super::*;
+    use crate::shell_fs::FilesystemAccess;
+
+    #[test]
+    fn review_checks_exact_file_grants_workspace_limits_and_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("work");
+        std::fs::create_dir(&root).unwrap();
+        let file = root.join("draft.docx");
+        let other = dir.path().join("outside.docx");
+        std::fs::write(&file, b"abc").unwrap();
+        std::fs::write(&other, b"not granted").unwrap();
+        let access = FilesystemAccess::default();
+        let cwd = root.to_str();
+        assert!(review_file(&access, &file, None).is_err());
+        access.authorize_workspace(cwd.unwrap()).unwrap();
+        let granted = review_file(&access, Path::new("draft.docx"), cwd).unwrap();
+        assert_eq!(
+            review_revision(&granted).unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert!(review_file(&access, Path::new("draft.docx"), None).is_err());
+        assert!(review_file(&access, &other, None).is_err());
+        access.authorize_file(&other).unwrap();
+        assert!(review_file(&access, &other, None).is_ok());
+        assert!(review_file(&access, Path::new("../outside.docx"), cwd).is_err());
+        #[cfg(unix)]
+        {
+            let link = root.join("alias.docx");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            assert!(review_file(&access, &link, cwd).is_err());
+            assert!(review_revision(&link).is_err());
+        }
+        std::fs::File::create(&file)
+            .unwrap()
+            .set_len(MAX_DOCUMENT_UPLOAD_BYTES + 1)
+            .unwrap();
+        assert!(review_revision(&granted).is_err());
+    }
+
+    #[tokio::test]
+    async fn review_rejects_same_size_replacements_and_sends_only_verified_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("draft.pptx");
+        std::fs::write(&path, b"before").unwrap();
+        let revision = review_revision(&path).unwrap();
+        let old = json!({"projectId":"p","taskId":"t","filePath":path,"expectedRevision":2,"clientRequestId":"c"});
+        let legacy: DeliveryUpload = serde_json::from_value(old.clone()).unwrap();
+        assert!(legacy.expected_file_revision.is_none());
+        let mut new = old;
+        new["expectedFileRevision"] = json!(revision);
+        let request: DeliveryUpload = serde_json::from_value(new).unwrap();
+        let upload = delivery_upload(path.clone(), request.expected_file_revision)
+            .await
+            .unwrap();
+        std::fs::write(&path, b"change").unwrap();
+        let MultipartUpload::Bytes { bytes, .. } = upload else {
+            panic!("upload reopened its path")
+        };
+        assert_eq!(bytes.as_ref(), b"before");
+        assert!(delivery_upload(path.clone(), Some(revision)).await.is_err());
+        assert!(delivery_upload(path.clone(), Some("broken".into()))
+            .await
+            .is_err());
+        assert!(matches!(
+            delivery_upload(path, None).await.unwrap(),
+            MultipartUpload::File { .. }
+        ));
     }
 }
