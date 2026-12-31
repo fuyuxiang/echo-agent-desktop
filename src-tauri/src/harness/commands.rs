@@ -873,6 +873,7 @@ pub async fn agent_init(
     // once. Serializing the whole lifecycle keeps one initialization's spawn,
     // handshake and cleanup from interleaving with another's.
     let _init_guard = state.init_lock.lock().await;
+    crate::document_render::scratch::recover();
     if crate::EXIT_IN_PROGRESS.load(std::sync::atomic::Ordering::Acquire) {
         return Err("应用正在退出，Agent 未启动".into());
     }

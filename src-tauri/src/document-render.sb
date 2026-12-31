@@ -5,4 +5,5 @@
 (allow file-read* (literal "/") (subpath (param "tools")) (subpath "/System")
        (subpath "/usr/lib") (subpath "/usr/share") (subpath "/dev"))
 (allow file-read* file-write* (subpath (param "work")) (literal "/dev/null"))
-(deny file-write* (literal (param "source")))
+(deny file-write* (literal (param "source"))
+                  (literal (string-append (param "work") "/.echopilot-document.lock")))

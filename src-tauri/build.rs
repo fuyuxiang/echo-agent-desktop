@@ -143,7 +143,7 @@ fn main() {
             .file("src/document_pdf.m")
             .flag("-fobjc-arc")
             .compile("echo_document_pdf");
-        for framework in ["Foundation", "CoreGraphics", "ImageIO"] {
+        for framework in ["Foundation", "CoreGraphics", "ImageIO", "PDFKit"] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
     }

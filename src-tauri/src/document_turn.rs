@@ -93,6 +93,10 @@ struct Reading {
     render_safe: bool,
     render_bytes: Option<String>,
     render_text: Option<String>,
+    #[serde(default)]
+    render_prefix: bool,
+    #[serde(default)]
+    render_text_only: bool,
     page_count: Option<u32>,
     totals: Option<Value>,
 }
@@ -368,9 +372,11 @@ impl Request {
                 .and_then(|v| v.to_str())
                 .ok_or("文件名无效")?;
             let word = name.to_ascii_lowercase().ends_with(".docx");
-            let render = per_file > 0
-                && (!word || enabled("ECHO_WORD_PAGE_RENDER"))
-                && crate::document_render::ready(name);
+            let render = (if word {
+                enabled("ECHO_WORD_PAGE_RENDER")
+            } else {
+                per_file > 0
+            }) && crate::document_render::ready(name);
             let metadata = json!({"name":name,"question":question,"full":self.full,"mode":mode,
                 "maxImages":per_file,"render":render,"multiFile":files.len()>1,
                 "tablePair":files.len()==2 && (i==0 || prior_totals.is_some()), "priorTotals":prior_totals.take()});
@@ -388,10 +394,11 @@ impl Request {
             authorize()?;
             if !reading.render_pages.is_empty() {
                 let pages = &reading.render_pages;
+                let text_only = word && reading.render_text_only && !reading.render_prefix;
                 if !render
-                    || !reading.allow_transfer
+                    || (!reading.allow_transfer && !text_only)
                     || !reading.render_safe
-                    || pages.len() + reading.images.len() > per_file
+                    || (!text_only && pages.len() + reading.images.len() > per_file)
                     || pages
                         .iter()
                         .any(|p| *p == 0 || reading.page_count.is_some_and(|n| *p > n))
@@ -413,31 +420,44 @@ impl Request {
                     name,
                     pages,
                     reading.page_count,
-                    reading.render_text.as_deref(),
+                    reading
+                        .render_text
+                        .as_deref()
+                        .map(|text| crate::document_render::WordCheck {
+                            text,
+                            prefix: reading.render_prefix,
+                            text_only,
+                        }),
                 )
                 .await
                 {
-                    Ok(images)
-                        if images.len() == pages.len()
-                            || (word
-                                && !images.is_empty()
-                                && images.len() < pages.len()
-                                && pages.iter().copied().eq(1..=pages.len() as u32)) =>
-                    {
-                        if images.len() < pages.len() {
-                            reading.notices.push(format!(
-                                "本次转换仅有 {} 页，未读取不存在的页码。",
-                                images.len()
-                            ));
+                    Ok(result) => {
+                        reading.page_count = Some(result.count);
+                        if word {
+                            reading
+                                .notices
+                                .push(format!("本次 Writer 分页共 {} 页。", result.count));
+                            if reading.render_prefix && result.count as usize > result.images.len()
+                            {
+                                reading.notices.push(format!(
+                                    "第 {} 页起未核对版式。",
+                                    result.images.len() + 1
+                                ));
+                            }
+                            reading
+                                .parts
+                                .extend(result.text.into_iter().map(|(page, text)| Part {
+                                    page: Some(page),
+                                    text,
+                                }));
                         }
-                        for (page, image) in pages.iter().zip(images) {
+                        for (page, image) in pages.iter().zip(result.images) {
                             data.labels
                                 .push(format!("D{}-P{page} 第 {page} 页整图", i + 1));
                             data.images.push(image);
                         }
                     }
                     Err(reason) => reading.notices.push(reason),
-                    _ => reading.notices.push("转换页数不符，未核对整页。".into()),
                 }
             }
             prior_totals = reading.take_totals(files.len(), i);

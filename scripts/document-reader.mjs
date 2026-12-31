@@ -166,18 +166,30 @@ async function read({meta,bytes}) {
     if (gaps.length) out.notices.push('第 ' + pageList(gaps.map(p=>p.page)) + ' 页有未取得的图像或图表。')
   } else if (ext === '.docx') {
     const pagination = plan.pages || plan.visual === 'page'
-    const render = pagination && plan.allowTransfer && meta.render && maxImages && !scope.block && await prepareOfficeRender(bytes,'docx')
-    if (render && !('error' in render) && render.bytes.length <= left && !scope.rows) {
+    const render = pagination && meta.render && (maxImages || plan.pages) && !scope.block && !scope.rows &&
+      await prepareOfficeRender(bytes,'docx')
+    const reason = render && 'error' in render ? ({
+      word_font:'Word 字体未验证。', word_visibility:'Word 包含无法确认可见性的文字。',
+      word_layout:'Word 含无法保真分页的对象或样式。', unsafe_link:'Word 含外链。'
+    }[render.error] ?? 'Word 未通过安全预检。') : ''
+    if (render && !('error' in render) && render.bytes.length <= left) {
       out.renderSafe = true
       out.renderBytes = render.bytes.toString('base64')
       out.renderText = render.text
-      out.renderPages = (plan.pages ?? Array.from({length:maxImages},(_,i) => i+1)).slice(0,maxImages)
-      out.notices.push(plan.pages ? '按转换结果分页，请求核对第 ' + pageList(out.renderPages) + ' 页。'
-        : '按转换结果分页，最多核对前 ' + maxImages + ' 页。')
-    } else if (plan.pages) return reject('Word 分页不可用，未扩读全文，请提供定稿 PDF。')
+      out.renderTextOnly = !maxImages
+      out.renderPrefix = !plan.pages
+      const limit = maxImages || 12
+      const pages = plan.pages ?? Array.from({length:limit},(_,i) => i+1)
+      out.renderPages = pages.slice(0,limit)
+      if (pages.length > limit) out.notices.push('第 ' + pageList(pages.slice(limit)) + ' 页超出本轮限额，未读。')
+      out.notices.push('按本次 Writer 字体和纸张条件重新分页，可能与原文档不同。')
+      if (!maxImages) out.notices.push('仅取指定页文字，不核对版式。')
+    } else if (plan.pages) return reject(reason + 'Word 分页不可用，未扩读全文，请提供定稿 PDF。')
     if (!plan.pages) {
-      Object.assign(out,await readWordBody(bytes,{...options,maxImages:out.renderSafe ? 0 : maxImages}))
-      if (pagination && !out.renderSafe) out.notices.push('未核对 Word 整页版式。')
+      const body = await readWordBody(bytes,{...options,maxImages:out.renderSafe ? 0 : maxImages})
+      out.parts = body.parts
+      out.notices.push(...body.notices)
+      if (pagination && !out.renderSafe) out.notices.push(reason + '未核对 Word 整页版式，请提供定稿 PDF。')
     }
   } else if (ext === '.xlsx') {
     Object.assign(out,await readWorkbook(bytes, check, meta.question, scope, comparison))

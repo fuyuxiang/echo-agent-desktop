@@ -2,6 +2,9 @@
 use crate::provider_text::media::Image;
 use std::path::Path;
 
+#[path = "document_scratch.rs"]
+pub(crate) mod scratch;
+
 const UNAVAILABLE: &str = "本机尚未验证隔离渲染环境，未核对版式。";
 
 pub(crate) fn ready(name: &str) -> bool {
@@ -29,7 +32,7 @@ fn backend(name: &str) -> Option<std::path::PathBuf> {
     match Path::new(name).extension()?.to_ascii_lowercase().to_str()? {
         "pdf" => {}
         #[cfg(target_os = "macos")]
-        "pptx" => {
+        "pptx" | "docx" => {
             managed_office()?;
         }
         _ => return None,
@@ -37,13 +40,26 @@ fn backend(name: &str) -> Option<std::path::PathBuf> {
     std::env::current_exe().ok()?.canonicalize().ok()
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct WordCheck<'a> {
+    pub text: &'a str,
+    pub prefix: bool,
+    pub text_only: bool,
+}
+
+pub(crate) struct Rendered {
+    pub images: Vec<Image>,
+    pub text: Vec<(u32, String)>,
+    pub count: u32,
+}
+
 pub(crate) async fn render(
     bytes: &[u8],
     name: &str,
     pages: &[u32],
     visible_count: Option<u32>,
-    text: Option<&str>,
-) -> Result<Vec<Image>, String> {
+    word: Option<WordCheck<'_>>,
+) -> Result<Rendered, String> {
     let root = backend(name).ok_or(UNAVAILABLE)?;
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
@@ -57,7 +73,7 @@ pub(crate) async fn render(
             &kind.to_string_lossy(),
             pages,
             visible_count,
-            text,
+            word,
         )
         .await
         .map_err(|e| {
@@ -78,7 +94,7 @@ pub(crate) async fn render(
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
-        let _ = (root, bytes, pages, visible_count, text);
+        let _ = (root, bytes, pages, visible_count, word);
         Err(UNAVAILABLE.into())
     }
 }
@@ -357,8 +373,8 @@ mod isolated {
         kind: &str,
         pages: &[u32],
         visible_count: Option<u32>,
-        text: Option<&str>,
-    ) -> io::Result<Vec<Image>> {
+        word: Option<WordCheck<'_>>,
+    ) -> io::Result<Rendered> {
         if bytes.is_empty() || bytes.len() > 5 * MIB || !(1..=12).contains(&pages.len()) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -369,9 +385,7 @@ mod isolated {
                 .all(|(i, p)| *p > 0 && !pages[..i].contains(p)),
         )?;
         let _slot = SLOT.try_acquire().map_err(|_| io::ErrorKind::WouldBlock)?;
-        let dir = tempfile::Builder::new()
-            .prefix("echo-doc-render-")
-            .tempdir()?;
+        let dir = scratch::Scratch::new()?;
         let work = dir.path().canonicalize()?;
         let work = work.as_path();
         timeout(Duration::from_secs(25), async {
@@ -385,7 +399,7 @@ mod isolated {
                 #[cfg(target_os = "macos")]
                 "docx" | "pptx" if bytes.starts_with(b"PK\x03\x04") => {
                     let (source, export) = if kind == "docx" {
-                        require(text.is_some_and(|t| !t.trim().is_empty()))?;
+                        require(word.is_some_and(|w| !w.text.trim().is_empty()))?;
                         ("input.docx", r#"pdf:writer_pdf_Export:{"ExportNotes":{"type":"boolean","value":"false"}}"#)
                     } else {
                         require(visible_count.is_some())?;
@@ -401,6 +415,10 @@ mod isolated {
             require(read(&work.join("input.pdf"), 32 * MIB)?.starts_with(b"%PDF-"))?;
             let numbers: Vec<_> = pages.iter().map(u32::to_string).collect();
             let mut args = vec!["--echo-document-pdf"];
+            require(word.is_some() == (kind == "docx"))?;
+            if let Some(w) = word {
+                args.push(if w.text_only { "--word-text" } else { "--word" });
+            }
             args.extend(numbers.iter().map(String::as_str));
             let binary = root.file_name().and_then(|s| s.to_str()).ok_or(io::ErrorKind::InvalidInput)?;
             execute(root.parent().ok_or(io::ErrorKind::InvalidInput)?, work, binary, &args).await?;
@@ -409,18 +427,24 @@ mod isolated {
             let count = body.matches('\x0c').count() as u32;
             // For a Word preview the final page count only becomes known after conversion.
             // Truncate a prefix to that count. Never substitute a page for a missing selection.
-            let pages = if kind == "docx" && pages.iter().copied().eq(1..=pages.len() as u32) {
+            let pages = if word.is_some_and(|w| w.prefix) {
+                require(pages.iter().copied().eq(1..=pages.len() as u32))?;
                 &pages[..pages.len().min(count as usize)]
             } else {
                 pages
             };
             require(count > 0 && pages.iter().all(|p| *p <= count))?;
-            if kind == "docx" {
-                require(same_word_pages(text.unwrap_or_default(), body))?;
-            } else if kind == "pptx" || visible_count.is_some() {
+            let mut output = Rendered { images: Vec::new(), text: Vec::new(), count };
+            if let Some(w) = word {
+                require(same_word_pages(w.text, body))?;
+                if !w.prefix {
+                    let rendered: Vec<_> = body.split('\x0c').collect();
+                    output.text = pages.iter().map(|p| (*p, rendered[*p as usize - 1].to_owned())).collect();
+                }
+                if w.text_only { return Ok(output); }
+            } else {
                 require(visible_count == Some(count))?;
             }
-            let mut output = Vec::new();
             let mut size = 0;
             for page in pages {
                 let path = work.join(format!("page-{page}.png"));
@@ -431,7 +455,7 @@ mod isolated {
                 let dimensions = image::ImageReader::new(std::io::Cursor::new(&png)).with_guessed_format()?
                     .into_dimensions().map_err(|_| io::ErrorKind::InvalidData)?;
                 require([dimensions.0, dimensions.1].iter().all(|n| (1..=1600).contains(n)))?;
-                output.push(Image { mime: "image/png", data: STANDARD.encode(png) });
+                output.images.push(Image { mime: "image/png", data: STANDARD.encode(png) });
             }
             Ok(output)
         }).await?
@@ -514,8 +538,8 @@ mod isolated {
             let root = Path::new(&root);
             assert!(run(root, &pdf, "pdf", &[1], Some(1), None).await.is_err());
             let pages = run(root, &pdf, "pdf", &[2], Some(2), None).await.unwrap();
-            assert_eq!(pages.len(), 1);
-            let bytes = STANDARD.decode(&pages[0].data).unwrap();
+            assert_eq!(pages.images.len(), 1);
+            let bytes = STANDARD.decode(&pages.images[0].data).unwrap();
             let image = image::load_from_memory(&bytes).unwrap().into_rgb8();
             let center = image.get_pixel(image.width() / 2, image.height() / 2);
             assert!(center.0.iter().all(|&c| c < 120));
@@ -535,27 +559,61 @@ mod isolated {
             let renderer = std::env::var("ECHO_TEST_RENDER_ROOT").unwrap();
             let root = Path::new(&renderer);
             let doc = std::fs::read(std::env::var("ECHO_TEST_RENDER_WORD").unwrap()).unwrap();
-            let pages = run(root, &doc, "docx", &[2], None, Some("FIRST\x0cSECOND"))
+            let proof = WordCheck {
+                text: "第一页\x0cSECOND",
+                prefix: false,
+                text_only: false,
+            };
+            let pages = run(root, &doc, "docx", &[2], None, Some(proof))
                 .await
                 .expect("sanitized Word page");
-            assert_eq!(pages.len(), 1);
-            let first_pages = run(
+            assert_eq!(pages.images.len(), 1);
+            assert_eq!(pages.text, [(2, "SECOND".into())]);
+            let text = run(
+                root,
+                &doc,
+                "docx",
+                &[1],
+                None,
+                Some(WordCheck {
+                    text_only: true,
+                    ..proof
+                }),
+            )
+            .await
+            .unwrap();
+            assert!(text.images.is_empty());
+            assert_eq!(text.text, [(1, "第一页".into())]);
+            let prefix = run(
                 root,
                 &doc,
                 "docx",
                 &[1, 2, 3],
                 None,
-                Some("FIRST\x0cSECOND"),
+                Some(WordCheck {
+                    prefix: true,
+                    ..proof
+                }),
             )
             .await
-            .expect("Word prefix shorter than the image budget");
-            assert_eq!(first_pages.len(), 2);
-            assert!(run(root, &doc, "docx", &[3], None, Some("FIRST\x0cSECOND"))
+            .unwrap();
+            assert_eq!(prefix.images.len(), 2);
+            assert!(run(root, &doc, "docx", &[1, 2, 3], None, Some(proof))
                 .await
                 .is_err());
-            assert!(run(root, &doc, "docx", &[1], None, Some("FIRSTSECRET"))
-                .await
-                .is_err());
+            assert!(run(
+                root,
+                &doc,
+                "docx",
+                &[1],
+                None,
+                Some(WordCheck {
+                    text: "FIRSTSECRET",
+                    ..proof
+                })
+            )
+            .await
+            .is_err());
         }
 
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -571,7 +629,7 @@ mod isolated {
             let slides = run(root, &deck, "pptx", &[1], Some(1), None)
                 .await
                 .expect("Impress sample");
-            let bytes = STANDARD.decode(&slides[0].data).unwrap();
+            let bytes = STANDARD.decode(&slides.images[0].data).unwrap();
             let image = image::load_from_memory(&bytes).unwrap().into_rgb8();
             let center = image.get_pixel(image.width() / 2, image.height() / 2);
             let corner = image.get_pixel(5, 5);
@@ -592,7 +650,7 @@ mod tests {
             cfg!(all(target_os = "macos", target_arch = "aarch64"))
                 && Path::new("/usr/bin/sandbox-exec").is_file()
         );
-        for name in ["test.docx", "test.doc", "test.ppt", "test.exe"] {
+        for name in ["test.doc", "test.ppt", "test.exe"] {
             assert!(!ready(name));
         }
     }

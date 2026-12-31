@@ -3,6 +3,7 @@
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <ImageIO/ImageIO.h>
+#import <PDFKit/PDFKit.h>
 
 static BOOL render(CGPDFPageRef page, NSUInteger number, NSUInteger *remaining) {
     if (!page) return NO;
@@ -46,14 +47,31 @@ static BOOL extract(CGPDFDocumentRef pdf, NSArray<NSString *> *args) {
     if (CGPDFDocumentIsEncrypted(pdf)) return NO;
     size_t count = CGPDFDocumentGetNumberOfPages(pdf);
     if (!count || count > 10000) return NO;
+    BOOL textOnly = [args[2] isEqualToString:@"--word-text"];
+    BOOL word = textOnly || [args[2] isEqualToString:@"--word"];
+    if (args.count > (word ? 15 : 14) || (word && args.count == 3)) return NO;
+    // Only a rebuilt Writer document needs a text witness. Direct PDFs and
+    // converted slides never have other pages' text extracted by this helper.
+    PDFDocument *doc = word ? [[PDFDocument alloc] initWithURL:[NSURL fileURLWithPath:@"input.pdf"]] : nil;
+    if (word && (!doc || doc.pageCount != count)) return NO;
     NSMutableString *pages = [NSMutableString string];
-    for (size_t i = 0; i < count; i++) [pages appendString:@"\f"];
+    for (size_t i = 0; i < count; i++) @autoreleasepool {
+        NSString *text = word ? [doc pageAtIndex:i].string : nil;
+        if (text) {
+            if ([text containsString:@"\f"] || pages.length + text.length > 3 * 1024 * 1024) return NO;
+            [pages appendString:text];
+        }
+        [pages appendString:@"\f"];
+    }
     if (![[pages dataUsingEncoding:NSUTF8StringEncoding] writeToFile:@"pages.txt"
              options:NSDataWritingWithoutOverwriting error:NULL]) return NO;
     NSUInteger remaining = 12 * 1024 * 1024;
-    for (NSUInteger i = 2; i < args.count; i++) @autoreleasepool {
+    for (NSUInteger i = word ? 3 : 2; i < args.count; i++) @autoreleasepool {
         NSInteger n = args[i].integerValue;
-        if (n < 1 || (size_t)n > count || !render(CGPDFDocumentGetPage(pdf, n), n, &remaining)) return NO;
+        if (n < 1) return NO;
+        // Rust validates the count against the explicit selection or preview prefix.
+        if (word && (size_t)n > count) continue;
+        if ((size_t)n > count || (!textOnly && !render(CGPDFDocumentGetPage(pdf, n), n, &remaining))) return NO;
     }
     return YES;
 }
@@ -61,7 +79,7 @@ static BOOL extract(CGPDFDocumentRef pdf, NSArray<NSString *> *args) {
 int echo_document_pdf(void) {
     @autoreleasepool {
         NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
-        if (args.count < 3 || args.count > 14) return 1;
+        if (args.count < 3 || args.count > 15) return 1;
         NSURL *url = [NSURL fileURLWithPath:@"input.pdf"];
         CGPDFDocumentRef pdf = CGPDFDocumentCreateWithURL((__bridge CFURLRef)url);
         if (!pdf) return 1;
