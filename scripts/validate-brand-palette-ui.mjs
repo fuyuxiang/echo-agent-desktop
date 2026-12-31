@@ -76,7 +76,13 @@ async function inspectPalette(page) {
       return !allowedBackgrounds.some(state => close(control.background, state)) || !close(control.color, foreground);
     });
     const branded = controls.filter(control => control.selectedKind !== null || [...states, ...primaryStates].some(state => close(control.background, state)));
-    const unreadable = branded.filter(control => contrast(control.background, control.color) < 4.5);
+    // The selected file tab paints only an underline. Its text sits on the dialog surface.
+    const dialog = document.querySelector(".project-files-dialog");
+    const surface = dialog && rgba(getComputedStyle(dialog).backgroundColor);
+    const unreadable = branded.filter(control => {
+      const background = control.selectedKind === "project" && surface && !control.background[3] ? surface : control.background;
+      return contrast(background, control.color) < 4.5;
+    });
     const switches = [...document.querySelectorAll("[data-slot=switch][data-checked]")]
       .filter(el => el.checkVisibility()).map(el => {
         const thumb = el.querySelector("[data-slot=switch-thumb]");
