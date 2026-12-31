@@ -69,7 +69,7 @@ import { ProjectConversation } from "./ProjectConversation";
 import { WorkFolderNotice } from "./WorkFolderNotice";
 import { ProjectConversationDetails, ProjectGroupDirectoryDialog } from "./ProjectConversationDetails";
 import { echoProjectMember, readProjectChatComposition, sendLocalProjectConversation, useProjectConversation, type ProjectChatAttachment, type ProjectChatAuthor, type ProjectChatDraft, type ProjectChatMessage, type ProjectChatReference } from "@/lib/project-conversation";
-import { publishProjectDelivery } from "@/lib/project-delivery";
+import { requirePrivateProjectReview } from "@/lib/project-delivery";
 import { isQuotaBlocking, loadQuotaConfig, loadUsage } from "@/lib/usage-quota";
 import "@/styles/project-context.css";
 import { openWorkBackup } from "@/lib/work-backup";
@@ -733,34 +733,34 @@ export function ProjectDetailView({
   const publishConversationOutput = (output: TaskArtifact, row: UnifiedTask) => {
     const source = taskDiscussionSource(row, sharingAccount, sharedId);
     if (!source || (source.shared ? !sharedId || !row.remote : !row.private)) return;
+    if (source.shared || row.remote) {
+      try {
+        requirePrivateProjectReview(workspace.snapshot);
+        if (selectedTaskId !== row.id) openTask(row.id);
+        onToast?.("请从任务详情提交成果，审核通过后再发布。");
+      } catch (error) {
+        onToast?.(friendlyError(error));
+      }
+      return;
+    }
+    if (status(row) !== "completed") return;
     const sourceMessageId = source.id;
-    const targetId = source.shared ? sharedId : undefined;
-    const forReview = !!targetId && status(row) === "review";
-    if (!forReview && status(row) !== "completed") return;
     const title = output.path.split(/[\\/]/).pop();
     const version = new Date(output.producedAt ?? output.updatedAt).toLocaleString();
-    const visibility = targetId ? "文件将上传到组织项目文档，所有项目成员都可查看此版本。" : "副本仅保存在本机项目讨论中。";
     const assertTarget = () => {
       if (!mounted.current || currentScope.current !== scopeKey || organizationBoundary !== useOrgSessionStore.getState().boundaryRevision
         || scopeAtRender.current !== chatScope) throw new Error("项目已切换，请回到原项目继续发布");
     };
     requestConfirmation({
-      title: forReview ? "共享待审核文件给全体项目成员？" : "将成果发布到项目讨论？",
-      description: `「${title}」 · ${version} 版本，将回复到「${targetId ? workspace.snapshot?.name ?? live.name : live.name}」的原讨论。${visibility}${forReview ? "审核尚未通过，本次操作不会改变审核状态。" : ""}`,
-      confirmLabel: forReview ? "共享评审稿" : "发布成果",
+      title: "将成果发布到项目讨论？",
+      description: `「${title}」 · ${version} 版本，将回复到「${live.name}」的原讨论。副本仅保存在本机项目讨论中。`,
+      confirmLabel: "发布成果",
       action: async () => {
         assertTarget();
-        const identity = targetId ? captureTeamProjectOperation() : undefined;
-        const asset = await importProjectOutput(live.id, output, targetId ? { account: sharingAccount, projectId: targetId } : undefined);
+        const asset = await importProjectOutput(live.id, output);
         if (!asset?.path) throw new Error("文件授权已取消，成果尚未发布");
         assertTarget();
-        if (targetId && identity) {
-          await publishProjectDelivery({ projectId: live.id, account: sharingAccount, actorId, sharedId: targetId,
-            sourceMessageId, asset, row, forReview, identity, assertTarget });
-          await workspace.refresh();
-        } else {
-          await sendLocalProjectConversation(live.id, { clientRequestId: `output-${asset.id}-${sourceMessageId}`, text: "已发布交付成果。", mentionIds: [], replyTo: sourceMessageId, attachmentIds: [asset.id], references: [{ kind: "task", id: row.id, title: asset.name }] }, projectModelId);
-        }
+        await sendLocalProjectConversation(live.id, { clientRequestId: `output-${asset.id}-${sourceMessageId}`, text: "已发布交付成果。", mentionIds: [], replyTo: sourceMessageId, attachmentIds: [asset.id], references: [{ kind: "task", id: row.id, title: asset.name }] }, projectModelId);
         if (scopeAtRender.current === chatScope) openChatSource(sourceMessageId, source.shared);
       },
     });
