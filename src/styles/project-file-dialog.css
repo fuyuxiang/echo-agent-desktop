@@ -90,3 +90,39 @@
   .project-library-actions { margin-left: auto; }
   .project-files-search { flex-basis: 100%; }
 }
+
+.project-files-dialog { height: min(596px, calc(100dvh - 32px)); }
+.project-file-tabs {
+  margin: 0 var(--file-inset); display: flex; gap: clamp(16px,4vw,32px);
+  border-bottom: 1px solid var(--echo-search-border); flex: none;
+}
+.project-file-tabs button {
+  padding-block: 6px 12px; display: inline-flex; align-items: baseline; gap: 6px; white-space: nowrap;
+  color: var(--echo-search-secondary); border-bottom: 2px solid transparent; font-size: 1.125rem;
+}
+.project-file-tabs [aria-selected=true] { color: var(--echo-search-text); font-weight: 700; border-color: currentColor; }
+.project-file-tabs small { font-size: var(--echo-ui-text-size); color: var(--echo-search-muted); font-weight: 400; }
+.project-files-pane:not([hidden]) { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.project-files-pane[hidden] { display: none; }
+.project-files-pane .project-files-toolbar { flex: none; }
+.project-files-pane .project-file-title {
+  text-align: left; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  display: block; color: var(--echo-search-text); font-size: var(--echo-body-size); font-weight: 500;
+}
+.project-library-row[data-highlight] { background: var(--echo-search-hover); }
+.project-library-row:has(.project-material-history) { flex-wrap: wrap; }
+.project-library-row .project-material-history { flex-basis: 100%; }
+.project-file-state { font-size: var(--echo-caption-size); display: inline-flex; align-items: center; gap: 5px; }
+.project-file-state::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--echo-warning); }
+.project-file-state:is([data-state=accepted],[data-state=published])::before { background: var(--echo-success); }
+.project-file-state[data-state=returned]::before { background: var(--echo-danger); }
+.project-centered-panel > .project-side-panel {
+  width: min(680px,100%); height: min(760px,calc(100dvh - 32px)); min-width: 0; max-width: 100%;
+  border: 0; background: var(--echo-search-surface); border-radius: 16px; box-shadow: var(--echo-shadow-modal);
+}
+@media (max-width:480px) {
+  .project-file-tabs { justify-content: space-between; gap: 4px; }
+  .project-file-tabs button { font-size: var(--echo-body-size); gap: 3px; }
+  .project-file-tabs small { font-size: var(--echo-caption-size); }
+}
+@media (max-width:370px) { .project-file-tabs small { display: none; } }

@@ -89,6 +89,8 @@ export interface ProjectDelivery {
 }
 export interface TaskDocument { id: string; title: string; version?: number }
 export interface TeamTask {
+  sourceText?: string;
+  activeExecution?: {actorId: string; sessionId: string; expiresAt: number; runId?: string};
   chatFileInputs?: {messageId:string; revision:number; fileId:string; name:string; size:number; mime:string}[];
   assignmentSources?: { id: string; revision: number }[];
   assignmentId?: string; assignmentItemId?: string; creatorId?: string; reviewerId?: string;
@@ -105,7 +107,7 @@ export interface SharedAsset {
   visualStatus?: "not_required" | "unavailable" | "unverified";
   chatSource?: {messageId:string;fileId:string;revision:number};
   id: string; familyId: string; title: string; version: number; status: string; failReason?: string; ftsStatus: string; byteSize: number; currentDocumentId: string | null; updatedAt: number }
-export interface ProjectRun { id: string; taskId: string; actorId: string; sessionId: string; status: "running" | "completed" | "failed" | "cancelled"; modelId: string | null; expertName: string | null; expertVersion: string | null; summary: string; updatedAt: number }
+export interface ProjectRun { executionExpired?: boolean; id: string; taskId: string; actorId: string; sessionId: string; status: "running" | "completed" | "failed" | "cancelled"; modelId: string | null; expertName: string | null; expertVersion: string | null; summary: string; updatedAt: number }
 /** Returned only by the authorized project snapshot. Native execution pins
  * IDs and revisions, never a rendering-side copy in the personal project. */
 export interface AutomaticProjectMemory {
@@ -115,7 +117,7 @@ export interface AutomaticProjectMemory {
 export interface TeamProjectSnapshot extends TeamProject, ProjectWorkflowFeatures { automaticMemories?: AutomaticProjectMemory[]; comments?: {id: string; content: string; createdAt: number; actorName: string}[]; runs?: ProjectRun[]; members: ProjectMember[]; tasks: TeamTask[]; decisions: ProjectDecision[]; assets: SharedAsset[]; events: { id: string; kind: string; resourceId: string; createdAt: number; actorName: string }[] }
 export interface ProjectCitation { id: string; title: string; quote: string; resourceId: string; kind: string; openUrl: string }
 export interface ProjectAnswer { answer: string; verification: string; insufficient: boolean; projectRevision: number; updatedAt: number; gaps: string[]; citations: ProjectCitation[] }
-export type StartTeamWork = (project: TeamProjectSnapshot, task: TeamTask, modelId: string, capability?: { autoGrant?: {id: string; deviceId: string; assertCurrent: () => void}; expert?: AgentEntry; team?: TeamTemplate; modelOverride?: string; localProjectId?: string; options?: ProjectConversationOptions }) => Promise<string>;
+export type StartTeamWork = (project: TeamProjectSnapshot, task: TeamTask, modelId: string, capability?: { background?: boolean; autoGrant?: {id: string; deviceId: string; assertCurrent: () => void}; expert?: AgentEntry; team?: TeamTemplate; modelOverride?: string; localProjectId?: string; options?: ProjectConversationOptions }) => Promise<string>;
 export type OpenTeamExecution = (project: TeamProjectSnapshot, run: ProjectRun) => Promise<void>;
 export type ProjectAction = "listChatFiles" | "promoteChatFile" | "reindexProjectAsset" | "planAssignments" | "createAssignments" | "updateTaskDependencies"
   | "grantExecution" | "revokeExecution" | "projectEvents"

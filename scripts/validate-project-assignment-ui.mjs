@@ -211,9 +211,9 @@ try {
       await shot('published');
       await reply.locator('button.project-conversation__quoted').click();
       await page.waitForFunction(id => document.activeElement?.dataset.msgId === id, creates[2].sourceMessageIds.at(-1));
-      await page.getByRole('button', { name: '资料与成果' }).click();
-      await page.locator('.project-material-row').filter({ hasText: '已就绪' }).filter({ hasText: '项目协作评审简报.md' })
-        .getByRole('button', { name: '预览', exact: true }).click();
+      await page.getByRole('button', { name: '项目文件', exact: true }).click();
+      await page.locator('.project-library-row').filter({ hasText: '已就绪' }).filter({ hasText: '项目协作评审简报.md' })
+        .getByRole('button', { name: '项目协作评审简报.md', exact: true }).click();
       await preview.getByText(/汇总简报应能追溯两份来源材料/).first().waitFor();
       await preview.getByText(/项目成员可见/).waitFor();
       await shot('published-file');

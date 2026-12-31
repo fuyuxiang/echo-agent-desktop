@@ -2,6 +2,7 @@ import { Button as MaiaButton } from "@/components/ui/button";
 import { ProjectExecutionGrant } from "./ProjectExecutionGrant";
 import { ProjectParticipantsButton } from "./ProjectParticipantsButton";
 import { ProjectTasks } from "./ProjectTasks";
+import { ProjectFileDialog } from "./ProjectFileDialog";
 import { ProjectMaterials } from "./ProjectMaterials";
 import { ProjectReminderDialog } from "./ProjectReminderDialog";
 import { ProjectSettingsDialog, ProjectWorkspaceDialog } from "./ProjectSettingsDialog";
@@ -16,7 +17,7 @@ import { projectPublicationLinks } from "@/lib/project-sharing";
 import { importProjectOutput, isPersonalProjectDocument } from "@/lib/project-files";
 import type { TaskArtifact } from "@/lib/artifact-catalog";
 import { orgDownloadDocument } from "@/lib/org-client";
-import { Maximize2, MessagesSquare, Minimize2, Settings, Settings2, SquareCheck, UserPlus, Users } from "lucide-react";
+import { FolderOpen, Maximize2, MessagesSquare, Minimize2, Settings, Settings2, SquareCheck, UserPlus, Users } from "lucide-react";
 import { useProjectWorkspace, type CheckedProjectSnapshot } from "@/lib/use-project-workspace";
 import { useSharedProjectCatalog, useSharedProjectId, projectSharingAccount } from "@/lib/project-sharing";
 import { useOrgSessionStore } from "@/stores/org-session-store";
@@ -289,7 +290,6 @@ export function ProjectDetailView({
     const remote = Boolean(value.asset?.remote);
     if (remote && organizationBoundary !== useOrgSessionStore.getState().boundaryRevision) return;
     setResourceExpanded(false);
-    if (!onCloseEmbeddedGroup) setGroupExpanded(false);
     pushPanel({ type: "resource", value, localDiscussion: fromLocalDiscussion,
       organization: remote ? captureTeamProjectOperation() : undefined });
   };
@@ -378,7 +378,6 @@ export function ProjectDetailView({
     const row = rowIndex.get(id) ?? rowIndex.get(id.replace(/^shared:/, ""));
     if (!row) { onToast?.("任务已移除或当前不可访问。"); return; }
     if (selectedTaskId !== row.id) {
-      if (!onCloseEmbeddedGroup) setGroupExpanded(false);
       pushPanel({ type: "task", id: row.id });
     }
   };
@@ -387,7 +386,7 @@ export function ProjectDetailView({
     else { changeView(groupVisible && chatSharedId ? "conversation" : "overview"); setLocalFocus(n => n + 1); }
   };
   const showFiles = (filter: "all" | "reference" | "output" = "all") => {
-    setAssetFilter(filter); setGroupExpanded(false); setGroupOpen(Boolean(onCloseEmbeddedGroup)); setPanels([{ type: "materials" }]);
+    setAssetFilter(filter); setPanels([{ type: "materials" }]);
   };
   const preparePrivateDraft = (prompt: string) => {
     const key = `project:${sharedId ? projectScope + ":private" : projectScope}`;
@@ -1009,9 +1008,12 @@ export function ProjectDetailView({
   // Linking a personal project changes its shared ID, but the invitation should stay open.
   const inviteScope = JSON.stringify([live.id, sharingAccount, organizationBoundary, deletedSharedId]);
   useEffect(() => { setInviting(previous => previous === inviteScope ? previous : undefined); }, [inviteScope]);
-  const inlinePanel = !narrow && (!onCloseEmbeddedGroup || groupExpanded) && (Boolean(resource && resourceExpanded)
-    || (groupOpen && (panel?.type === "task" || panel?.type === "resource")));
-  const useOverlay = !inlinePanel && (narrow || !!onCloseEmbeddedGroup || panel?.type === "progress");
+  const homeFiles = panel?.type === "materials";
+  const fileScope = homeFiles ? sharedId : librarySharedId;
+  const closeFiles = homeFiles ? () => setPanels([]) : closeChatLibrary;
+  const centered = groupOpen && (panel?.type === "task" || panel?.type === "resource");
+  const inlinePanel = !centered && !narrow && (!onCloseEmbeddedGroup || groupExpanded) && Boolean(resource && resourceExpanded);
+  const useOverlay = homeFiles || centered || (!inlinePanel && (narrow || !!onCloseEmbeddedGroup || panel?.type === "progress"));
   const groupInDrawer = onCloseEmbeddedGroup ? !!embeddedDrawer : narrow;
   const groupVisible = groupOpen && (!panel || useOverlay || (inlinePanel && !resourceExpanded));
   const expandedGroup = groupVisible && (groupExpanded || onCloseEmbeddedGroup) && (!panel || useOverlay);
@@ -1021,7 +1023,7 @@ export function ProjectDetailView({
       ...(visibleGroupId && { visibleGroupId }) });
   }, [onViewChange, project.id, tab, selectedTaskId, visibleGroupId]);
   useEffect(() => () => onViewChange?.(null), [onViewChange]);
-  const panelTitle = panel?.type === "progress" ? "项目进展" : panel?.type === "materials" ? "资料与成果"
+  const panelTitle = panel?.type === "progress" ? "项目进展" : panel?.type === "materials" ? "项目文件"
     : panel?.type === "task" ? "任务详情" : panel?.type === "activity" ? "活动记录"
     : panel?.type === "person" ? panel.id === "echo" ? "Echo 项目助手" : conversation.experts.some(e => e.id === panel.id) ? "专家详情" : "成员详情"
     : "项目详情";
@@ -1205,7 +1207,7 @@ export function ProjectDetailView({
           {persisting && <small role="status">正在保存…</small>}
         </div>
         <div className="project-detail-members">
-          <IconButton className="project-details-trigger" label="资料与成果" title="资料与成果"
+          <IconButton className="project-details-trigger" label="项目文件" title="项目文件"
             aria-expanded={panels.some(item => item.type === "materials")}
             onClick={() => panels.some(item => item.type === "materials") ? setPanels([]) : showFiles()}>
             <FolderIcon size={16} aria-hidden="true" />
@@ -1285,14 +1287,14 @@ export function ProjectDetailView({
             </div>
           </div>
         </div>}
-        {panel && <ProjectSidePanel key={`${scopeKey}:${panel.type}:${panelDepth}`} title={resource ? "文件预览" : panelTitle}
+        {panel && !homeFiles && <ProjectSidePanel centered={centered} key={`${scopeKey}:${panel.type}:${panelDepth}`} title={resource ? "文件预览" : panelTitle}
           className={inlinePanel ? "project-side-panel--main" : undefined} drawer={useOverlay} autoFocus onClose={() => setPanels([])}
           onBack={panelDepth > 1 ? popPanel : undefined}
-          headerActions={resource && !narrow ? <Button variant="ghost" size="compact" aria-label={resourceExpanded ? "还原文件预览" : "展开文件预览"}
+          headerActions={resource && !narrow && !centered ? <Button variant="ghost" size="compact" aria-label={resourceExpanded ? "还原文件预览" : "展开文件预览"}
             onClick={() => setResourceExpanded(!resourceExpanded)}>
             {resourceExpanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
           </Button> : undefined}>
-          {panel.type === "materials" && <><ProjectMaterials key={scopeKey} onWorkspaceSettings={settingsDisabled ? undefined : openSettings} project={live} account={sharingAccount} sharedId={sharedId} workspace={workspace} selectedAssetIds={selectedAssetIds} onUseAsset={asset => { selectAsset(asset.id); startDraft(); }} outputs={outputs} onPreview={openResource} onUseOutput={useOutput} initialFilter={assetFilter} />{outputError && <p className="project-inline-error" role="alert">部分成果读取失败：{outputError}<InlineButton className="pd-btn" onClick={refreshOutputs}>重试读取成果</InlineButton></p>}</>}
+
           {panel.type === "progress" && <ProjectProgress project={live} sharedId={sharedId} workspace={workspace} rows={rows}
             sessions={sessions} actorId={actorId} onOpenTask={openTask} onCreate={sharedId ? startTeamDraft : startDraft}
             onReport={preparePrivateDraft} onCoordinate={canSendChat && !!chatSharedId === !!sharedId ? row => {
@@ -1334,6 +1336,8 @@ export function ProjectDetailView({
           headerActions={<>
             {sharedId && capability?.supported !== false && !chatSharedId && <Button variant="ghost" size="compact" onClick={() => openGroup(false)}>切换到项目群</Button>}
             {chatSharedId && <>
+              <IconButton label="打开项目文件" title="项目文件" aria-haspopup="dialog" disabled={!workspace.snapshot}
+                onClick={() => openChatLibrary("documents")}><FolderOpen size={17} aria-hidden="true" /></IconButton>
               <IconButton label="项目成员" title="项目成员" aria-haspopup="dialog" disabled={!workspace.snapshot}
                 onClick={() => pushPanel({ type: "group", view: "members" })}><Users size={17} aria-hidden="true" /></IconButton>
               <IconButton label="群设置" title="群设置" aria-haspopup="dialog" disabled={!workspace.snapshot}
@@ -1375,14 +1379,24 @@ export function ProjectDetailView({
       {settingsOpen && createPortal(<ProjectSettingsDialog focusDirectory={focusDirectory} key={`${live.id}:${sharingAccount}`} project={live} sharedId={settingsProjectId} workspace={workspace} picker={picker} onClose={() => setSettingsOpen(false)}
         onManageDecisions={() => { setSettingsOpen(false); openChatLibrary("memory"); setLibrarySharedId(sharedId); }} onOpenSharedConversationSettings={settingsProjectId ? openSharedSettings : undefined} />, document.body)}
       {sharedId && sharedSettingsEnabled && sharedSettingsOpen === sharedChatScope && createPortal(<ProjectConversationSettingsDialog key={sharedChatScope} scope={sharedChatScope} projectId={sharedId} onClose={() => setSharedSettingsOpen(undefined)} />, document.body)}
-      {decisionsOpen && <ProjectDecisionsDialog key={`${chatScope}:${libraryTab}:${selectedDecision ?? ""}`} project={live} sharedId={librarySharedId} workspace={workspace} onClose={closeChatLibrary} sourceTask={decisionTask} onOpenTask={openTask} sourceMessage={decisionSource} selectedDecision={selectedDecision} onOpenSource={id => openChatSource(id, Boolean(librarySharedId))} initialTab={libraryTab}
+      {(homeFiles || decisionsOpen && libraryTab === "documents") &&
+        <ProjectFileDialog title="项目文件" project={live.name} onClose={closeFiles} className="project-files-dialog">
+          <ProjectMaterials key={JSON.stringify([scopeKey,fileScope,organizationBoundary])} project={live} account={sharingAccount}
+            sharedId={fileScope} workspace={workspace} selectedAssetIds={selectedAssetIds} mainOnly={capability?.echo?.projectEchoMainOnly}
+            actorId={actorId} outputs={fileScope === sharedId ? outputs : []} initialFilter={homeFiles ? assetFilter : "all"}
+            onWorkspaceSettings={homeFiles && !settingsDisabled ? ()=>{closeFiles();openSettings();} : undefined}
+            onUseAsset={!fileScope && sharedId ? undefined : asset => { selectAsset(asset.id); closeFiles(); startDraft(); }}
+            onTask={id=>{closeFiles();openTask(id);}} onLocate={id=>{closeFiles();openChatSource(id,true);}}
+            onPreview={value=>{if(!homeFiles) closeFiles(); openResource(value,!fileScope);}} onUseOutput={homeFiles ? useOutput : undefined}
+            onAttach={!homeFiles && libraryAttach && canSendChat ? addChatAttachment : undefined}
+            searchContent={fileScope ? !!capability?.supported : true} localDocumentIds={!fileScope && !chatSharedId ? conversation.localDocumentIds : undefined}
+            outputNotice={outputError && <p role="alert">部分成果读取失败：{outputError}<InlineButton onClick={refreshOutputs}>重试读取成果</InlineButton></p>}/>
+        </ProjectFileDialog>}
+      {decisionsOpen && libraryTab === "memory" && <ProjectDecisionsDialog key={`${chatScope}:${libraryTab}:${selectedDecision ?? ""}`} project={live} sharedId={librarySharedId} workspace={workspace} onClose={closeChatLibrary} sourceTask={decisionTask} onOpenTask={openTask} sourceMessage={decisionSource} selectedDecision={selectedDecision} onOpenSource={id => openChatSource(id, Boolean(librarySharedId))}
         onUseDecision={librarySharedId === sharedId && (!sharedId || canEditTeamProject(workspace.snapshot?.role)) ? entry => {
           setPinned({ scope: scopeKey, id: entry.id, revision: decisionRevision(entry) }); startDraft();
         } : undefined}
-        documents={<ProjectMaterials project={live} account={sharingAccount} sharedId={librarySharedId} workspace={workspace} selectedAssetIds={selectedAssetIds}
-          onUseAsset={!librarySharedId && sharedId ? undefined : asset => { selectAsset(asset.id); closeChatLibrary(); startDraft(); }}
-          onPreview={value => { closeChatLibrary(); openResource(value, !librarySharedId); }} onAttach={libraryAttach && canSendChat ? addChatAttachment : undefined}
-          searchContent={librarySharedId ? !!capability?.supported : true} localDocumentIds={!librarySharedId && !chatSharedId ? conversation.localDocumentIds : undefined} />} />}
+        />}
       {automationsOpen && <ProjectAutomationsDialog project={live} seed={scheduleSeed} data={automation} models={models} defaultModelId={projectModelId} onClose={() => setAutomationsOpen(false)} onOpenSession={openProjectSession} />}
       {sharedId && <ProjectQuestionsDialog open={questionsOpen} projectId={sharedId} draftKey={`project-question:${sharingAccount}:${sharedId}`} workspace={workspace} onClose={() => setQuestionsOpen(false)} />}
       <ProjectTasks key={`from-group:${chatScope}`} {...taskProps} mode="create" selectedTaskId={undefined}

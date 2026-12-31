@@ -573,7 +573,9 @@ it("shares an existing local output only after confirmation and restores its exa
  const p={...project,assets:[{id:"out",name:"交付.md",kind:"file" as const,path:"/private/result.md",purpose:"output" as const,sourceSessionId:"source"}]};
  useProjectsStore.setState({projects:[p]});api.upload.mockResolvedValue({docId:"doc",familyId:"family"});
  const ws=workspace();render(<ProjectMaterials project={p} account="account" sharedId="shared" workspace={ws} selectedAssetIds={[]} onUseAsset={vi.fn()}/>);
- fireEvent.click(screen.getByRole("button",{name:"共享到项目"}));
+ fireEvent.click(screen.getByRole("tab",{name:/任务成果/}));
+ fireEvent.click(screen.getByRole("button",{name:"交付.md 更多操作"}));
+ fireEvent.click(await screen.findByRole("menuitem",{name:"共享到项目"}));
  expect(api.upload).not.toHaveBeenCalled();
  fireEvent.click(within(screen.getByRole("dialog",{name:"共享「交付.md」到项目？"})).getByRole("button",{name:"共享文件"}));
  await waitFor(()=>expect(ws.refresh).toHaveBeenCalled());
@@ -681,8 +683,14 @@ it("shares only an explicitly approved output and hides artifacts from another a
   const show = (account: string) => <ProjectMaterials project={p} account={account} sharedId="shared" workspace={ws}
     selectedAssetIds={[]} outputs={[output]} />;
   const view = render(show("other"));
+  fireEvent.click(screen.getByRole("tab",{name:/任务成果/}));
   expect(screen.queryByText("result.md")).toBeNull();
   view.rerender(show("account"));
+  expect(screen.getByText("result.md")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "共享成果" })).toBeNull();
+  const personal = {...output, sessionId:"personal"};
+  view.rerender(<ProjectMaterials project={p} account="account" sharedId="shared" workspace={ws}
+    selectedAssetIds={[]} outputs={[personal]} />);
   const copy = vi.spyOn(projectFiles, "importProjectOutput").mockImplementationOnce(async () => {
     const store = useProjectsStore.getState();
     store.addAssets("p", [{ name:"result.md", path: "/private/result.md", kind: "file", originShared }]);
