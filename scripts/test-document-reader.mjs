@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { PDFDocument } from 'pdf-lib'
 import JSZip from 'jszip'
+import PptxGenJS from 'pptxgenjs'
 const office = resolve(import.meta.dirname, '../src-tauri/resources/office')
 const node = resolve(office, process.platform === 'win32' ? 'node/node.exe' : 'node/bin/node')
 const script = resolve(office,'reader.mjs')
@@ -46,6 +47,32 @@ for (const name of ['word/embeddings/object.bin','word/vbaProject.bin','word/_fo
   const out = read('x.pptx',await zip.generateAsync({type:'nodebuffer'}),'逐页')
   assert.equal(out.allowTransfer,false)
 }
+const deck = new PptxGenJS()
+for (let i=1; i<=14; i++) {
+  const slide = deck.addSlide()
+  slide.addText(i === 3 ? 'PUBLIC_SECOND' : 'PRIVATE_'+i)
+  if (i===2) slide.hidden = true
+}
+const archive = await JSZip.loadAsync(await deck.write({outputType:'nodebuffer'}))
+archive.folder('ppt/embeddings')
+const deckBytes = await archive.generateAsync({type:'nodebuffer'})
+const scopedDeck = read('课件.pptx',deckBytes,'只看第 2 页版式',{render:true})
+assert.equal(scopedDeck.pageCount,13)
+assert.equal(scopedDeck.renderSafe,true)
+assert.deepEqual(scopedDeck.renderPages,[2])
+assert.match(JSON.stringify(scopedDeck.parts), /PUBLIC_SECOND/)
+assert.doesNotMatch(JSON.stringify(scopedDeck), /PRIVATE_/)
+assert.deepEqual(read('课件.pptx',deckBytes,'只看正文',{render:true}).renderPages,[])
+const batch = read('课件.pptx',deckBytes,'逐页检查版式',{render:true,maxImages:15,full:true})
+assert.equal(batch.renderPages.length,12)
+assert.match(batch.notices.join(''), /13/)
+assert.match(read('课件.pptx',deckBytes,'版式').notices.join(''), /本机.*渲染/)
+archive.file('ppt/_rels/presentation.xml.rels',(await archive.file('ppt/_rels/presentation.xml.rels').async('string'))
+  .replace('</Relationships>','<Relationship Id="ext" Type="hyperlink" TargetMode="External" Target="https://invalid.example/"/></Relationships>'))
+const unsafeDeck = read('课件.pptx',await archive.generateAsync({type:'nodebuffer'}),'版式',{render:true})
+assert.deepEqual(unsafeDeck.renderPages,[])
+assert.match(unsafeDeck.notices.join(''), /外链/)
+
 const pdf = await PDFDocument.create()
 pdf.addPage().drawText('PRIVATE')
 pdf.addPage().drawText('SECOND')

@@ -8,14 +8,31 @@ pub(crate) fn ready(name: &str) -> bool {
     backend(name).is_some()
 }
 
+#[cfg(target_os = "macos")]
+const OFFICE: &str = "Contents/MacOS/soffice";
+
+#[cfg(target_os = "macos")]
+fn managed_office() -> Option<std::path::PathBuf> {
+    let path = dirs::home_dir()?.join(
+        "Library/Application Support/com.echoagent.desktop/renderers/LibreOffice-26.8.0.0.app",
+    );
+    (path.canonicalize().ok()? == path && path.join(OFFICE).is_file()).then_some(path)
+}
+
 fn backend(name: &str) -> Option<std::path::PathBuf> {
-    // Only the installed app's own PDF helper has been accepted on Apple Silicon.
-    // The other platform/format combinations stay closed, regardless of PATH.
+    // Never substitute PATH, a file association, or another Office installation.
     if !cfg!(all(target_os = "macos", target_arch = "aarch64"))
-        || !Path::new(name).extension()?.eq_ignore_ascii_case("pdf")
         || !Path::new("/usr/bin/sandbox-exec").is_file()
     {
         return None;
+    }
+    match Path::new(name).extension()?.to_ascii_lowercase().to_str()? {
+        "pdf" => {}
+        #[cfg(target_os = "macos")]
+        "pptx" => {
+            managed_office()?;
+        }
+        _ => return None,
     }
     std::env::current_exe().ok()?.canonicalize().ok()
 }
@@ -48,6 +65,10 @@ pub(crate) async fn render(
                 std::io::ErrorKind::TimedOut => "本机整页转换超时，请减少页数后重试。",
                 std::io::ErrorKind::WouldBlock => "本机转换器正在使用，请稍后重试。",
                 std::io::ErrorKind::InvalidInput => "页码或文件大小超出本机整页转换上限。",
+                std::io::ErrorKind::PermissionDenied => {
+                    "本机渲染器签名或版本校验失败，请重新安装受管理的转换器。"
+                }
+                std::io::ErrorKind::NotFound => "未找到通过校验的转换器或中文字体，请检查安装包。",
                 std::io::ErrorKind::OutOfMemory => "本机渲染内存超限，请拆分文件。",
                 std::io::ErrorKind::InvalidData => "本机渲染结果或页数未通过校验，未核对整页。",
                 _ => "本机隔离转换未完成，请检查安装包或提供定稿 PDF。",
@@ -88,13 +109,26 @@ mod isolated {
     #[cfg(target_os = "macos")]
     fn sandbox(root: &Path, work: &Path, binary: &str) -> Command {
         let mut cmd = Command::new("/usr/bin/sandbox-exec");
+        let executable = root.join(binary);
+        let tools = if binary == OFFICE { root } else { &executable };
+        let source = if binary != OFFICE {
+            "input.pdf"
+        } else if work.join("input.pptx").is_file() {
+            "input.pptx"
+        } else {
+            "input.docx"
+        };
         cmd.arg("-D")
-            .arg(format!("tools={}", root.join(binary).display()))
+            .arg(format!("tools={}", tools.display()))
+            .arg("-D")
+            .arg(format!("binary={}", executable.display()))
+            .arg("-D")
+            .arg(format!("source={}", work.join(source).display()))
             .arg("-D")
             .arg(format!("work={}", work.display()))
             .arg("-p")
             .arg(include_str!("document-render.sb"))
-            .arg(root.join(binary));
+            .arg(executable);
         cmd
     }
 
@@ -151,23 +185,12 @@ mod isolated {
         };
         let mut cmd = sandbox(root, work, binary);
         cmd.env_clear();
-        let office = binary == "office/soffice";
-        if office {
+        #[cfg(target_os = "macos")]
+        if binary == OFFICE {
             let profile = url::Url::from_directory_path(home.join("profile"))
                 .map_err(|_| io::ErrorKind::InvalidInput)?;
-            cmd.arg(format!("-env:UserInstallation={profile}"));
-            #[cfg(target_os = "macos")]
-            {
-                let fonts = work.join("fonts.conf");
-                std::fs::write(
-                    &fonts,
-                    concat!(
-                        "<fontconfig><dir>/System/Library/Fonts</dir><dir>/Library/Fonts</dir>",
-                        "<cachedir prefix=\"xdg\">fontconfig</cachedir></fontconfig>"
-                    ),
-                )?;
-                cmd.env("FONTCONFIG_FILE", fonts);
-            }
+            cmd.arg(format!("-env:UserInstallation={profile}"))
+                .env("FONTCONFIG_FILE", work.join("fonts.conf"));
         }
         cmd.args(args)
             .current_dir(work)
@@ -242,6 +265,64 @@ mod isolated {
         Ok(buf)
     }
 
+    #[cfg(target_os = "macos")]
+    async fn prepare_office(app: &Path, work: &Path) -> io::Result<std::path::PathBuf> {
+        use sha2::{Digest, Sha256};
+        let root = managed_office().ok_or(io::ErrorKind::NotFound)?;
+        let status = Command::new("/usr/bin/codesign")
+            .env_clear()
+            .args(["--verify", "--strict", "--deep"])
+            .arg(format!(
+                "-R={}",
+                include_str!("document-office.requirement").trim()
+            ))
+            .arg(&root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .status()
+            .await?;
+        if !status.success() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+
+        let bin = app.parent().ok_or(io::ErrorKind::NotFound)?;
+        let resources = if bin.ends_with("MacOS") {
+            bin.join("../Resources")
+        } else {
+            bin.to_owned()
+        };
+        let font = read(
+            &resources.join("office/fonts/NotoSansCJKsc-Regular.otf"),
+            17 * MIB,
+        )?;
+        if format!("{:x}", Sha256::digest(&font))
+            != "2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b"
+        {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        std::fs::create_dir(work.join("fonts"))?;
+        std::fs::write(work.join("fonts/NotoSansCJKsc-Regular.otf"), font)?;
+        std::fs::write(
+            work.join("fonts.conf"),
+            r#"<fontconfig><dir prefix="relative">fonts</dir>
+            <cachedir prefix="xdg">fontconfig</cachedir></fontconfig>"#,
+        )?;
+        std::fs::create_dir_all(work.join("profile/user"))?;
+        std::fs::write(
+            work.join("profile/user/registrymodifications.xcu"),
+            r#"
+            <oor:items xmlns:oor="http://openoffice.org/2001/registry">
+              <item oor:path="/org.openoffice.Office.Common/Security/Scripting">
+                <prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop>
+                <prop oor:name="DisableMacrosExecution" oor:op="fuse"><value>true</value></prop>
+              </item>
+            </oor:items>"#,
+        )?;
+        Ok(root)
+    }
+
     fn same_word_pages(source: &str, rendered: &str) -> bool {
         let compact = |s: &str| s.split_whitespace().collect::<String>();
         if compact(source) != compact(rendered) {
@@ -301,6 +382,7 @@ mod isolated {
             };
             match kind {
                 "pdf" if bytes.starts_with(b"%PDF-") => write_snapshot("input.pdf")?,
+                #[cfg(target_os = "macos")]
                 "docx" | "pptx" if bytes.starts_with(b"PK\x03\x04") => {
                     let (source, export) = if kind == "docx" {
                         require(text.is_some_and(|t| !t.trim().is_empty()))?;
@@ -310,7 +392,8 @@ mod isolated {
                         ("input.pptx", r#"pdf:impress_pdf_Export:{"ExportHiddenSlides":{"type":"boolean","value":"false"},"ExportNotesPages":{"type":"boolean","value":"false"}}"#)
                     };
                     write_snapshot(source)?;
-                    execute(root, work, "office/soffice", &["--headless", "--norestore", "--nodefault",
+                    let office = prepare_office(root, work).await?;
+                    execute(&office, work, OFFICE, &["--headless", "--norestore", "--nodefault",
                         "--nofirststartwizard", "--convert-to", export, "--outdir", ".", source]).await?;
                 }
                 _ => return Err(io::ErrorKind::InvalidInput.into())
@@ -448,7 +531,7 @@ mod isolated {
 
         #[tokio::test]
         #[ignore = "requires candidate Office renderer and synthetic fixtures"]
-        async fn offline_office() {
+        async fn offline_word() {
             let renderer = std::env::var("ECHO_TEST_RENDER_ROOT").unwrap();
             let root = Path::new(&renderer);
             let doc = std::fs::read(std::env::var("ECHO_TEST_RENDER_WORD").unwrap()).unwrap();
@@ -473,7 +556,18 @@ mod isolated {
             assert!(run(root, &doc, "docx", &[1], None, Some("FIRSTSECRET"))
                 .await
                 .is_err());
+        }
+
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        #[tokio::test]
+        #[ignore = "requires the managed converter and an offline signed candidate"]
+        async fn offline_slides() {
+            assert!(ready("sample.pptx"));
+            let renderer = std::env::var("ECHO_TEST_RENDER_ROOT").unwrap();
+            let root = Path::new(&renderer);
             let deck = std::fs::read(std::env::var("ECHO_TEST_RENDER_SLIDES").unwrap()).unwrap();
+            assert!(run(root, &deck, "pptx", &[1], Some(2), None).await.is_err());
+            assert!(run(root, &deck, "pptx", &[1], None, None).await.is_err());
             let slides = run(root, &deck, "pptx", &[1], Some(1), None)
                 .await
                 .expect("Impress sample");
@@ -498,7 +592,7 @@ mod tests {
             cfg!(all(target_os = "macos", target_arch = "aarch64"))
                 && Path::new("/usr/bin/sandbox-exec").is_file()
         );
-        for name in ["test.docx", "test.pptx", "test.doc", "test.ppt", "test.exe"] {
+        for name in ["test.docx", "test.doc", "test.ppt", "test.exe"] {
             assert!(!ready(name));
         }
     }

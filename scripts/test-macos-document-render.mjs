@@ -25,6 +25,7 @@ try {
   writeFileSync(join(work, "input.pdf"), await sample.save(), { mode: 0o400 });
   execFileSync("/usr/bin/sandbox-exec", [
     "-D", "tools=" + executable, "-D", "work=" + work,
+    "-D", "binary=" + executable, "-D", "source=" + join(work, "input.pdf"),
     "-f", resolve(import.meta.dirname, "../src-tauri/src/document-render.sb"),
     executable, "--echo-document-pdf", "2",
   ], { cwd: work, env: { HOME: work, TMPDIR: work }, timeout: 25000 });

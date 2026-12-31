@@ -148,6 +148,14 @@ async function read({meta,bytes}) {
       out.renderSafe = true
       out.renderPages = selected.slice(0,maxImages)
     }
+    if (render && 'error' in render) {
+      out.notices.push(render.error === 'unsafe_link' ? '文件含外链，已跳过整页渲染。'
+        : '文件含隐藏或不安全的对象，未通过整页渲染预检。')
+    } else if (!meta.render && selected.length && maxImages) {
+      out.notices.push('本机未安装通过验证的隔离渲染器，可提供定稿 PDF。')
+    } else if (out.renderPages.length) {
+      out.notices.push('按本次隔离环境的字体渲染，缺失字体可能被替代。')
+    }
     const structure = maxImages && !out.renderSafe && selected.length
       ? await readPresentation(bytes,{...options,targetPages:selected}) : initial
     out.parts = structure.units.filter(u => !wanted || wanted.includes(u.location.page))
