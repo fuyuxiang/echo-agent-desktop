@@ -1426,6 +1426,7 @@ pub fn run() {
             projects::projects_load,
             projects::projects_load_if_present,
             projects::projects_prepare_workspace,
+            projects::projects_preflight_workspace,
             projects::projects_save,
             projects::project_assets_import,
             projects::project_assets_use,
