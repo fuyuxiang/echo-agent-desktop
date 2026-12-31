@@ -62,6 +62,24 @@ try {
       await shot('handoff');
       await page.keyboard.press('Escape');
       await handoff.waitFor({state:'hidden'});
+      const focusRestored=()=>page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='操作 Echo 的消息',null,{timeout:1800});
+      await focusRestored();
+      await page.evaluate(async()=>{
+        const {applyFontSize,MAX_FONT_SIZE}=await import('/src/lib/font-size.ts');
+        applyFontSize(MAX_FONT_SIZE);
+      });
+      await page.keyboard.press('Enter');
+      await page.getByRole('menuitem',{name:'交给 Echo 执行'}).press('Enter');
+      await handoff.waitFor();
+      await check(handoff);
+      for (const button of ['.app-dialog__close','.app-dialog__button--primary']) {
+        const rect=await handoff.locator(button).boundingBox();
+        assert.ok(rect && rect.x>=0 && rect.y>=0 && rect.x+rect.width<=width && rect.y+rect.height<=height,'放大字号后操作按钮仍可见');
+      }
+      await shot('large');
+      await page.keyboard.press('Escape');
+      await handoff.waitFor({state:'hidden'});
+      await focusRestored();
       assert.equal(await draft.inputValue(),'保留群草稿');
       assert.equal((await group.boundingBox()).width,size.width);
       assert.equal(await page.evaluate(()=>window.reviewCalls.filter(c=>['createAssignments','createTask','sendConversationMessage'].includes(c.args?.action)).length),0);
