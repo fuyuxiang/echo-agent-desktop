@@ -106,8 +106,10 @@ struct TaskFile {
 pub(crate) struct TaskChatFiles {
     binding: ProjectSessionBinding,
     generation: u64,
-    directory: tempfile::TempDir,
+    directory: crate::document_render::scratch::Scratch,
     pub(crate) paths: Vec<String>,
+    digests: Vec<[u8; 32]>,
+    revision: u64,
 }
 
 fn safe_name(name: &str) -> bool {
@@ -120,19 +122,26 @@ fn safe_name(name: &str) -> bool {
 
 impl TaskChatFiles {
     fn new(binding: &ProjectSessionBinding, generation: u64) -> Result<Self, String> {
-        let mut builder = tempfile::Builder::new();
-        builder.prefix("echo-project-input-");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(std::fs::Permissions::from_mode(0o700));
-        }
-        let directory = builder.tempdir().map_err(|e| e.to_string())?;
+        let directory = crate::document_render::scratch::Scratch::new()
+            .map_err(|_| "无法创建群附件临时目录")?;
         Ok(Self {
             binding: binding.clone(),
             generation,
             directory,
             paths: vec![],
+            digests: vec![],
+            revision: 0,
+        })
+    }
+
+    pub(crate) fn snapshots(
+        &self,
+    ) -> impl Iterator<Item = echo_agent_tools::desktop_outputs::AttachmentSnapshot> + '_ {
+        self.paths.iter().zip(&self.digests).map(|(path, digest)| {
+            echo_agent_tools::desktop_outputs::AttachmentSnapshot {
+                path: path.clone(),
+                sha256: *digest,
+            }
         })
     }
 
@@ -172,10 +181,98 @@ impl TaskChatFiles {
             return Err("群附件名称无效".into());
         }
         let path = self.directory.path().join(format!("{index}-{name}"));
-        std::fs::File::create_new(&path)
-            .and_then(|mut file| file.write_all(bytes))
-            .map_err(|e| e.to_string())?;
+        let mut file = std::fs::File::create_new(&path).map_err(|_| "无法暂存任务附件")?;
+        file.write_all(bytes).map_err(|_| "无法暂存任务附件")?;
+        let mut permissions = file
+            .metadata()
+            .map_err(|_| "无法核对任务附件")?
+            .permissions();
+        permissions.set_readonly(true);
+        file.set_permissions(permissions)
+            .map_err(|_| "无法保护任务附件")?;
         Ok(path)
+    }
+}
+
+#[derive(PartialEq)]
+pub(crate) struct DocumentScope {
+    binding: ProjectSessionBinding,
+    generation: u64,
+    revision: u64,
+    inputs: Value,
+    pub(crate) instructions: Vec<String>,
+}
+
+impl DocumentScope {
+    pub(crate) async fn capture(
+        app: &AppHandle,
+        session: &str,
+        files: Option<&TaskChatFiles>,
+    ) -> Result<Self, String> {
+        let mut scope = Self::current(app, session).await?;
+        if let Some(files) = files {
+            files.check_current(app, session)?;
+            if files.revision != scope.revision {
+                return Err("任务附件已换版".into());
+            }
+        }
+        // Server admission increments exactly once, even on a continuation.
+        scope.revision = scope.revision.checked_add(1).ok_or("任务版本无效")?;
+        Ok(scope)
+    }
+
+    pub(crate) async fn verify(&self, app: &AppHandle, session: &str) -> Result<(), String> {
+        if self != &Self::current(app, session).await? {
+            return Err("任务或附件授权已变化，请重新确认".into());
+        }
+        Ok(())
+    }
+
+    async fn current(app: &AppHandle, session: &str) -> Result<Self, String> {
+        let denied = "本轮项目文档授权已失效";
+        if crate::agents_store::session_profile(session)?.is_some() {
+            return Err(denied.into());
+        }
+        let (binding, context, _, project) = authorized_project_session(app, session)
+            .await?
+            .ok_or(denied)?;
+        Self::from_snapshot(binding, context.generation, &project)
+    }
+
+    fn from_snapshot(
+        binding: ProjectSessionBinding,
+        generation: u64,
+        project: &Value,
+    ) -> Result<Self, String> {
+        let denied = "本轮项目文档授权已失效";
+        let id = binding.task_id.as_deref().ok_or(denied)?;
+        let task = project["tasks"]
+            .as_array()
+            .and_then(|items| items.iter().find(|task| task["id"] == id))
+            .ok_or(denied)?;
+        if task["executionBusy"] != true
+            || task["status"] != "in_progress"
+            || !task["dependencyIssue"].is_null()
+        {
+            return Err(denied.into());
+        }
+        Ok(Self {
+            binding,
+            generation,
+            revision: task["revision"].as_u64().ok_or(denied)?,
+            inputs: json!([
+                task["assigneeId"],
+                task["executor"],
+                task["chatFileInputs"],
+                task["inputResources"]
+            ]),
+            instructions: ["sourceText", "description", "title"]
+                .into_iter()
+                .filter_map(|field| task[field].as_str())
+                .filter(|v| !v.trim().is_empty())
+                .map(str::to_owned)
+                .collect(),
+        })
     }
 }
 
@@ -242,6 +339,7 @@ pub(super) async fn stage_task_files(
         return Err(error.into());
     }
     let mut inputs = TaskChatFiles::new(binding, context.generation)?;
+    inputs.revision = revision;
     for (position, file) in files.iter().enumerate() {
         inputs.check_session(session)?;
         let path = format!(
@@ -271,9 +369,11 @@ pub(super) async fn stage_task_files(
             return Err(error.into());
         }
         let path = inputs.write(position + 1, &file.name, &bytes)?;
+        use sha2::{Digest, Sha256};
         inputs
             .paths
             .push(path.to_str().ok_or("临时目录路径无效")?.to_owned());
+        inputs.digests.push(Sha256::digest(&bytes).into());
     }
     Ok(Some(inputs))
 }
@@ -419,6 +519,37 @@ fn check_input(
 mod tests {
     use super::*;
     #[test]
+    fn task_document_scope_includes_account_files_revision_and_user_constraints() {
+        let binding = ProjectSessionBinding {
+            account_id: "a".into(),
+            project_id: "p".into(),
+            task_id: Some("task".into()),
+        };
+        let snapshot = json!({"tasks":[{"id":"task","revision":9,"executionBusy":true,"status":"in_progress",
+            "sourceText":"只看第 2 页","description":"只看文字","chatFileInputs":[{"fileId":"a","revision":1}]}]});
+        let current = |project: &Value, generation| {
+            DocumentScope::from_snapshot(binding.clone(), generation, project)
+        };
+        let grant = current(&snapshot, 1).unwrap();
+        assert!(grant == current(&snapshot, 1).unwrap());
+        assert_eq!(grant.instructions, ["只看第 2 页", "只看文字"]);
+        assert!(grant != current(&snapshot, 2).unwrap());
+        for (key, value) in [
+            ("revision", json!(10)),
+            ("chatFileInputs", Value::Null),
+            ("assigneeId", json!("other")),
+            ("sourceText", Value::Null),
+        ] {
+            let mut changed = snapshot.clone();
+            changed["tasks"][0][key] = value;
+            assert!(grant != current(&changed, 1).unwrap());
+        }
+        let mut ended = snapshot;
+        ended["tasks"][0]["executionBusy"] = false.into();
+        assert!(current(&ended, 1).is_err());
+    }
+
+    #[test]
     fn task_chat_files_require_the_original_owner_and_current_lease() {
         let file = json!({"fileId":Uuid::new_v4().to_string(), "messageId":Uuid::new_v4().to_string(),
             "name":"简报.txt","mime":"text/plain","size":3,"revision":2});
@@ -460,6 +591,7 @@ mod tests {
         let other = inputs.write(2, "报告.txt", b"two").unwrap();
         assert_ne!(path, other);
         assert_eq!(std::fs::read(&path).unwrap(), b"one");
+        assert!(std::fs::metadata(&path).unwrap().permissions().readonly());
         assert!(inputs.write(1, "报告.txt", b"replace").is_err());
         assert!(inputs.write(3, "../other.txt", b"bad").is_err());
         drop(inputs);
