@@ -48,6 +48,9 @@ export interface ProjectConversationSettings {
 export interface ProjectMember { userId: string; username: string; displayName: string; role: ProjectRole; status: string }
 export interface ProjectMemberCandidate { userId: string; username: string; displayName: string }
 export interface ProjectWorkflowFeatures {
+  projectChatFileList?: boolean;
+  projectChatFilePromotion?: boolean;
+  projectTaskReplyFiles?: boolean;
   projectTaskChatFiles?: boolean;
   assignmentBatches?: boolean;
   taskDependencies?: boolean;
@@ -96,7 +99,12 @@ export interface TeamTask {
   executionGrant?: { id: string; deviceId: string; expiresAt: number; revision: number };
   id: string; title: string; description: string; acceptance: string; assigneeId: string | null; assigneeName: string | null; status: TeamTaskStatus; revision: number; updatedAt: number; sourceMessageId?: string | null; reviewNote?: string }
 export interface ProjectDecision { id: string; content: string; rationale: string; status: "proposed" | "active" | "superseded" | "retired"; sourceTaskId: string | null; sourceDocumentId: string | null; supersedesId: string | null; revision: number; sourceMessageId?: string | null; history?: {content: string; rationale: string; updatedAt: number; revision: number; status: string}[] }
-export interface SharedAsset { id: string; familyId: string; title: string; version: number; status: string; failReason?: string; ftsStatus: string; byteSize: number; currentDocumentId: string | null; updatedAt: number }
+export interface SharedAsset {
+  ownerName?: string; canReindex?: boolean;
+  storageStatus?: "saved"; indexStatus?: "pending" | "indexing" | "ready" | "partial" | "unavailable" | "failed";
+  visualStatus?: "not_required" | "unavailable" | "unverified";
+  chatSource?: {messageId:string;fileId:string;revision:number};
+  id: string; familyId: string; title: string; version: number; status: string; failReason?: string; ftsStatus: string; byteSize: number; currentDocumentId: string | null; updatedAt: number }
 export interface ProjectRun { id: string; taskId: string; actorId: string; sessionId: string; status: "running" | "completed" | "failed" | "cancelled"; modelId: string | null; expertName: string | null; expertVersion: string | null; summary: string; updatedAt: number }
 /** Returned only by the authorized project snapshot. Native execution pins
  * IDs and revisions, never a rendering-side copy in the personal project. */
@@ -109,7 +117,7 @@ export interface ProjectCitation { id: string; title: string; quote: string; res
 export interface ProjectAnswer { answer: string; verification: string; insufficient: boolean; projectRevision: number; updatedAt: number; gaps: string[]; citations: ProjectCitation[] }
 export type StartTeamWork = (project: TeamProjectSnapshot, task: TeamTask, modelId: string, capability?: { autoGrant?: {id: string; deviceId: string; assertCurrent: () => void}; expert?: AgentEntry; team?: TeamTemplate; modelOverride?: string; localProjectId?: string; options?: ProjectConversationOptions }) => Promise<string>;
 export type OpenTeamExecution = (project: TeamProjectSnapshot, run: ProjectRun) => Promise<void>;
-export type ProjectAction = "planAssignments" | "createAssignments" | "updateTaskDependencies"
+export type ProjectAction = "listChatFiles" | "promoteChatFile" | "reindexProjectAsset" | "planAssignments" | "createAssignments" | "updateTaskDependencies"
   | "grantExecution" | "revokeExecution" | "projectEvents"
   | "submitDelivery" | "reviewDelivery" | "publishDelivery" | "createComment" | "capabilities" | "memberCandidates" | "updateMember" | "list" | "create" | "snapshot" | "update" | "delete" | "addMember" | "removeMember" | "createTask" | "updateTask" | "claimTask" | "createDecision" | "updateDecision" | "ask" | "conversation" | "sendConversationMessage" | "searchConversationDocuments" | "setConversationExpert" | "removeConversationExpert" | "clearConversationExpertMemory" | "retryConversationReply" | "editConversationMessage" | "retractConversationMessage" | "conversationSettings" | "updateConversationSettings" | "readConversation";
 export function teamProjectRequest<T>(action: ProjectAction, projectId?: string, body?: unknown, resourceId?: string, operation = captureTeamProjectOperation()): Promise<T> {
@@ -122,7 +130,7 @@ export async function projectCollaborationCapabilities(operation = captureTeamPr
     const value = await teamProjectRequest<ProjectCollaborationCapabilities>("capabilities", undefined, undefined, undefined, operation);
     if (!value || !Number.isInteger(value.version) || value.version < 1) throw new Error("协作服务返回的功能版本不兼容，请联系管理员更新服务。");
     const capabilities = { version: value.version, memberSearch: value.memberSearch === true, memberRoles: value.memberRoles === true, idempotentCreate: value.idempotentCreate === true } as ProjectCollaborationCapabilities;
-    for (const feature of ["automaticProjectMemory", "taskIdentity", "projectComments", "decisionRevisions", "projectDeletion", "projectConversation", "projectChatFiles", "projectTaskChatFiles", "projectEchoAnalysis", "projectEchoDocuments", "projectEchoMainOnly", "projectDocumentStates", "projectConversationSettings", "projectUnread", "assignmentBatches", "taskDependencies", "reviewDocuments", "executionLeases", "deliveryEvents"] as const) {
+    for (const feature of ["automaticProjectMemory", "taskIdentity", "projectComments", "decisionRevisions", "projectDeletion", "projectConversation", "projectChatFiles", "projectTaskChatFiles", "projectChatFileList", "projectChatFilePromotion", "projectTaskReplyFiles", "projectEchoAnalysis", "projectEchoDocuments", "projectEchoMainOnly", "projectDocumentStates", "projectConversationSettings", "projectUnread", "assignmentBatches", "taskDependencies", "reviewDocuments", "executionLeases", "deliveryEvents"] as const) {
       if (value[feature] === true) capabilities[feature] = true;
     }
     if (value.documentPlanVersion === 1) capabilities.documentPlanVersion = 1;
