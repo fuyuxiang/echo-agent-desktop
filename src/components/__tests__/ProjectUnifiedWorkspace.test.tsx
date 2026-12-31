@@ -17,7 +17,8 @@ import { useOrgSessionStore } from "@/stores/org-session-store";
 import { usePermissionModeStore } from "@/stores/permission-mode-store";
 import type { TeamProjectSnapshot } from "@/lib/team-project-client";
 import type { ProjectWorkspace } from "@/lib/use-project-workspace";
-const api=vi.hoisted(()=>({request:vi.fn(),caps:vi.fn(),upload:vi.fn()}));
+const api=vi.hoisted(()=>({preflight:vi.fn().mockResolvedValue(undefined),request:vi.fn(),caps:vi.fn(),upload:vi.fn()}));
+vi.mock("@/lib/project-execution",async original=>({...await original<object>(),preflightProjectWorkspace:api.preflight}));
 vi.mock("@/lib/team-project-client",async original=>({...await original<object>(),teamProjectRequest:api.request,projectCollaborationCapabilities:api.caps,teamProjectUpload:api.upload}));
 vi.mock("@/lib/agent-client",()=>({agentCancel:vi.fn(),agentListPendingInteractions:vi.fn(),projectsPrepareWorkspace:vi.fn(async(id:string)=>`/workspace/Projects/${id}`),projectsSave:vi.fn().mockResolvedValue(undefined),projectAssetsUse:vi.fn().mockResolvedValue(["/private/result.md"]),filesystemPickFiles:vi.fn().mockResolvedValue([]),filesystemAttachmentStats:vi.fn(async (paths:string[])=>({files:paths.map(path=>({path,inputPath:path,sizeBytes:20})),rejected:[]})),permissionModeGet:vi.fn().mockResolvedValue({permissionMode:"ask",configuredPermissionMode:"ask",locked:false})}));
 const project:ProjectMeta={id:"p",name:"统一项目",createdAt:"2026-01-01",instructions:"原指令",defaultModelId:"m",tasks:[],conversations:[],assets:[],plans:[],skills:[{id:"old-skill",name:"保留技能"}],experts:[],connectors:[],members:["原备注"],sharedProjects:{account:"shared"}};
@@ -206,7 +207,7 @@ it.each(["confirmed","retracted","changed","missing","overlap","separate"])("群
   expect(creates).toHaveLength(0);
   expect(start).not.toHaveBeenCalled();
   const dialog = await open();
-  const submit = dialog.getByRole("button",{name:"开始执行"});
+  const submit = dialog.getByRole("button",{name:"创建并执行"});
   if (scenario === "retracted" || scenario === "changed") {
     if (scenario === "changed") source.files = [{...files[0],id:"replacement"},files[1]];
     else Object.assign(source, { withdrawn:true });
@@ -285,14 +286,14 @@ it("starts one Echo task from an existing group message", async () => {
    fireEvent.click(screen.getByRole("menuitem", {name:"交给 Echo 执行"}));
    const dialog = within(await screen.findByRole("dialog", {name:"交给 Echo 执行"}));
    expect(dialog.getByRole("textbox", {name:"需要 Echo 完成什么？"})).toHaveValue("复核项目报价");
-   const run = dialog.getByRole("button", {name:"开始执行"});
+   const run = dialog.getByRole("button", {name:"创建并执行"});
    expect(start).not.toHaveBeenCalled();
    fireEvent.click(run);
    expect(await dialog.findByRole("alert")).toHaveTextContent("创建回执丢失");
    fireEvent.click(run);
    await waitFor(() => expect(useProjectsStore.getState().projects[0].tasks[0]?.sessionId).toBe("shared-run"));
    expect(start).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({id:"shared-task"}), "m",
-     expect.objectContaining({localProjectId:"p", options:expect.objectContaining({cwd:"/workspace", expectedPermissionMode:"ask"})}));
+     expect.objectContaining({background:true,localProjectId:"p", options:expect.objectContaining({cwd:"/workspace", expectedPermissionMode:"ask"})}));
    const requests = api.request.mock.calls.filter(([action]) => action === "createTask");
    expect(requests).toHaveLength(2);
    expect(requests[0][2]).toEqual(requests[1][2]);
@@ -707,4 +708,54 @@ it("shares only an explicitly approved output and hides artifacts from another a
     expect(ws.mutate).not.toHaveBeenCalled();
     expect(await screen.findByText("已共享成果，任务验收状态未改变。")).toBeVisible();
   } finally { copy.mockRestore(); }
+});
+
+it.each(["none","png","pdf","both","forbidden","disabled","invalid"])("只为 Echo 直接引用的本人材料授权，保留摘要和任务要求 %s",async scenario=>{
+  const caps = {version:7, projectConversation:true,projectChatFiles:true, taskIdentity:true, assignmentBatches:true,
+    executionLeases:true, projectTaskChatFiles:true,projectTaskReplyFiles:scenario!=="disabled"};
+  api.caps.mockResolvedValue(caps);
+  const files = [{id:"png",name:"图.png",mime:"image/png",size:22},{id:"pdf",name:"表.pdf",mime:"application/pdf",size:25}];
+  const original = {id:"original",sequence:1,revision:3,text:"请看",createdAt:1,author:{kind:"human",id:scenario==="forbidden"?"b":"a",name:"用户"},files};
+  const summary = {id:"summary",sequence:2,revision:1,text:"出席 468 人。",replyTo:"original",createdAt:2,author:{id:"echo",name:"Echo",kind:"echo"}};
+  api.request.mockImplementation(async (action)=>{
+    if(action==="list") return [snapshot];
+    if(action==="snapshot") return {...snapshot,...caps};
+    if(action==="conversation") return {messages:[original,summary],experts:[]};
+    if(action==="createAssignments") throw new Error("测试回执");
+    throw new Error(action);
+  });
+  const start=vi.fn();
+  render(<ProjectDetailView project={project} models={models} picker={picker} onBack={vi.fn()} onStartTeamWork={start}/>);
+  fireEvent.click(screen.getByRole("button",{name:"项目群"}));
+  fireEvent.click(await screen.findByRole("button",{name:"操作 Echo 的消息"}));
+  fireEvent.click(screen.getByRole("menuitem",{name:"交给 Echo 执行"}));
+  const dialog=within(await screen.findByRole("dialog",{name:"交给 Echo 执行"}));
+  expect(dialog.getByText(summary.text)).toBeVisible();
+  if (scenario==="forbidden"||scenario==="disabled") {
+    expect(dialog.queryByRole("checkbox",{name:"表.pdf"})).toBeNull();
+    fireEvent.click(dialog.getByRole("button",{name:"取消"}));
+    expect(useProjectsStore.getState().projects[0].tasks).toHaveLength(0);
+    return;
+  }
+  const selected=files.filter(f=>scenario==="both"||scenario===f.id);
+  for (const file of files) {
+    const box=dialog.getByRole("checkbox",{name:file.name});
+    expect(box).not.toBeChecked();
+    if (selected.includes(file)) fireEvent.click(box);
+  }
+  if(scenario==="invalid") api.preflight.mockRejectedValueOnce(new Error("目录冲突"));
+  fireEvent.change(dialog.getByRole("textbox",{name:"需要 Echo 完成什么？"}),{target:{value:"整理复盘"}});
+  fireEvent.change(dialog.getByRole("textbox",{name:"预期成果"}),{target:{value:"复盘.docx"}});
+  fireEvent.click(dialog.getByRole("button",{name:"创建并执行"}));
+  expect(await dialog.findByRole("alert")).toHaveTextContent(scenario==="invalid"?"目录冲突":"测试回执");
+  const request=api.request.mock.calls.find(c=>c[0]==="createAssignments");
+  if(scenario==="invalid") {
+    expect(request).toBeUndefined();
+    expect(useProjectsStore.getState().projects[0].tasks).toHaveLength(0);
+    expect(dialog.getByRole("textbox",{name:"预期成果"})).toHaveValue("复盘.docx");
+  } else {
+    expect(request?.[2]).toMatchObject({sources:[{id:"summary",revision:1}], tasks:[{sourceMessageIds:["summary"],description:"整理复盘",expectedOutputs:"复盘.docx"}]});
+    expect(request?.[2].tasks[0].chatFileInputs??[]).toEqual(selected.map(f=>({fileId:f.id,revision:3,messageId:"original"})));
+  }
+  expect(start).not.toHaveBeenCalled();
 });

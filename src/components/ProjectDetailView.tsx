@@ -449,6 +449,12 @@ export function ProjectDetailView({
     return () => { mounted.current = false; };
   }, []);
   const projectPermissionMode = usePermissionModeStore(selectProjectPermissionMode);
+  useEffect(() => {
+    // The embedded group has no new-task permission picker to load the default.
+    if (!onCloseEmbeddedGroup || !onStartTeamWork) return;
+    const {projectPermissionRead, refreshProjectPermission} = usePermissionModeStore.getState();
+    if (!projectPermissionRead || projectPermissionRead.phase==="failed") void refreshProjectPermission();
+  }, [!!onCloseEmbeddedGroup, !!onStartTeamWork, organizationBoundary]);
   const mentionCandidates = useWorkspaceMentions(taskCwd);
   const draftModelOverride = useSessionsStore(state => state.drafts[modelDraftKey]);
   const projectModelId = live.defaultModelId
@@ -479,7 +485,7 @@ export function ProjectDetailView({
   } catch { /* A malformed cached attachment list does not change the text draft. */ }
   const useChatTab = groupOpen;
   const settingsProjectId = sharedId;
-  const [conversationSupport, setConversationSupport] = useState<{ scope: string; supported?: boolean; files?: boolean; taskFiles?: boolean; echo?: ProjectEchoCapabilities; settings?: boolean; unread?: boolean; automaticMemory?: boolean; error?: string }>();
+  const [conversationSupport, setConversationSupport] = useState<{ scope: string; supported?: boolean; files?: boolean; taskFiles?: boolean; replyFiles?: boolean; echo?: ProjectEchoCapabilities; settings?: boolean; unread?: boolean; automaticMemory?: boolean; error?: string }>();
   const [sharedSettingsOpen, setSharedSettingsOpen] = useState<string>();
   const [supportAttempt, setSupportAttempt] = useState(0);
   const sharedSnapshotAvailable = Boolean(workspace.snapshot);
@@ -498,6 +504,7 @@ export function ProjectDetailView({
       }
       identity.assertCurrent();
       setConversationSupport({ scope: sharedChatScope, supported: caps.projectConversation === true, files: caps.projectChatFiles === true,
+        replyFiles:caps.projectTaskReplyFiles === true,
         taskFiles: caps.projectTaskChatFiles === true && caps.executionLeases === true && caps.assignmentBatches === true,
         echo: caps, settings: caps.projectConversationSettings === true, unread: caps.projectUnread === true, automaticMemory: caps.automaticProjectMemory === true });
     }).catch(error => {
@@ -954,6 +961,7 @@ export function ProjectDetailView({
     onDecision: row => { setLibrarySharedId(row.private && !row.local?.originShared ? undefined : sharedId); setLibraryTab("memory"); setDecisionTask(row); setDecisionsOpen(true); },
     sharedConversationEnabled: !!capability?.supported,
     taskChatFilesEnabled,
+    taskReplyFilesEnabled: taskChatFilesEnabled && capability?.replyFiles && workspace.snapshot?.projectTaskReplyFiles,
     discussionShared: !!chatSharedId, chatExperts: conversation.experts, sourceMessages: conversation.messages,
     executionCwd: taskCwd, teamWorkspaceOverlap, onSelectExecutionWorkspace: async () => {
       const path = await filesystemPickDirectory();
@@ -968,7 +976,8 @@ export function ProjectDetailView({
       if (!row?.remote || row.remote.id !== task.id || !projectPermissionMode) throw new Error("任务或权限已变化，请刷新后重试");
       let executionInputs: TaskItem["executionInputs"];
       const sessionId = await onStartTeamWork(snapshot, task, modelId, { ...capability, localProjectId: live.id, options: {
-        cwd: teamWorkspaceOverlap ? null : taskCwd ?? null, expectedPermissionMode: projectPermissionMode, prepareAttachments: () => taskAttachments(row, files => { executionInputs = files; }),
+        cwd: capability?.executionDirectory !== undefined ? capability.executionDirectory : teamWorkspaceOverlap ? null : taskCwd ?? null,
+        expectedPermissionMode: projectPermissionMode, prepareAttachments: () => taskAttachments(row, files => { executionInputs = files; }),
       } });
       if (sessionId && executionInputs && row.local?.originShared && organizationBoundary === useOrgSessionStore.getState().boundaryRevision) {
         useProjectsStore.getState().updateTask(live.id, row.local.id, { executionInputs });
@@ -1086,7 +1095,7 @@ export function ProjectDetailView({
   const previewSource = previewTask && taskDiscussionSource(previewTask, sharingAccount, sharedId);
   const previewDoc = previewFile && chatDocuments.find(doc => doc.id === (chatSharedId ? previewFile.remote?.id : previewFile.local?.id));
   const localReviewOutput = !sharedId && previewTask?.private ? resource?.value.output : undefined;
-  const executeChatMessage = (message: ProjectChatMessage) => {
+  const executeChatMessage = async (message: ProjectChatMessage) => {
     if (!models.length) {
       onToast?.("请先在「设置 → 模型」配置可用模型，再交给 Echo 执行。");
       return;
@@ -1094,6 +1103,12 @@ export function ProjectDetailView({
     if (projectPermissionMode === undefined) {
       onToast?.("任务权限正在更新，请稍后重试。");
       return;
+    }
+    if (message.author.kind==="echo" && message.replyTo && capability?.replyFiles &&
+        !conversation.messages.some(m => m.id===message.replyTo)) {
+      try { await conversation.findMessage(message.replyTo); }
+      catch { onToast?.("原消息不可访问，本次只能使用摘要。"); }
+      if (!mounted.current || scopeAtRender.current !== chatScope) return;
     }
     setTaskSource({ message, shared: true, execute: true });
   };
@@ -1141,7 +1156,7 @@ export function ProjectDetailView({
       onCreateTask={canSendChat ? message => setTaskSource({ message, shared: Boolean(chatSharedId) }) : undefined}
       onExecuteMessage={chatSharedId && canSendChat && onStartTeamWork ? message => {
         const source = conversation.messages.find(item => item.id === message.id);
-        if (source) executeChatMessage(source);
+        if (source) void executeChatMessage(source);
       } : undefined}
       onProposeDecision={canSendChat ? message => openChatLibrary("memory", false, undefined, message) : undefined}
       onEditMessage={canSendChat ? editChatMessage : undefined} onRetractMessage={canSendChat ? retractChatMessage : undefined} canModerate={!!chatSharedId && workspace.snapshot?.role === "admin"}
