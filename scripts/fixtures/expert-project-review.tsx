@@ -96,7 +96,7 @@ const deletedProjects = new Set(params.has("linkedDeleted") ? [shared.id] : []);
 const callbacks = new Map<number, unknown>();
 Object.assign(window,{reviewCalls:calls,reviewSetOrganizationOffline:(offline:boolean)=>{organizationOffline=offline;},__TAURI_INTERNALS__:{metadata:{currentWindow:{label:"main"},currentWebview:{label:"main"}},transformCallback:(callback:unknown)=>{const id=callbacks.size+1;callbacks.set(id,callback);return id;},unregisterCallback:(id:number)=>callbacks.delete(id),invoke:async(command:string,args:any={})=>{
  calls.push({command,args});
- if(assignment && ["org_project_publish_discussion_output", "read_text_file", "org_preview_document"].includes(command)){
+ if(assignment && ["projects_review_revision", "org_project_submit_delivery", "org_project_read_delivery", "read_text_file", "org_preview_document"].includes(command)){
    return assignment(command,args.request ?? args,args.resourceId);
  }
  switch(command){
@@ -122,6 +122,7 @@ Object.assign(window,{reviewCalls:calls,reviewSetOrganizationOffline:(offline:bo
    if(args.action==="capabilities")return {version:6,projectChatFiles:params.has("chatFiles"),
     ...(params.has("echoAnalysis") && {projectEchoAnalysis:true, projectEchoRevision:1}),
     ...(params.has("documentPlan") && {documentPlanVersion:1,projectEchoDocuments:true,projectEchoMainOnly:true}),
+    ...(assignment && {reviewDocuments:true,projectEchoMainOnly:true,projectDocumentStates:true}),
     projectConversationSettings:params.has("groupSettings"),projectTaskChatFiles:handoff,projectTaskReplyFiles:handoff,executionLeases:handoff,assignmentBatches:!!assignment||handoff,taskDependencies:!!assignment,memberSearch:true,memberRoles:true,idempotentCreate:true,taskIdentity:true,projectComments:true,decisionRevisions:true,projectDeletion:true,projectConversation:scopeReview};
    if(args.action==="conversationSettings" && params.has("groupSettings"))return {
     revision:1, canManage:(args.projectId===remote.id?remote:shared).role==="admin", modelId:null, activeModelId:"organization/model",
