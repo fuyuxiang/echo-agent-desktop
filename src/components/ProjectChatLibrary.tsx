@@ -68,7 +68,7 @@ function PromoteDialog({file, snapshot, onClose, onSaved}: {
   </>}>
     <div className="project-file-confirm">
       <div className="project-library-row"><FileBadge name={file.name}/>
-        <div><strong>{file.name}</strong><small>{file.authorName} · {new Date(file.createdAt).toLocaleString()} · {attachmentSizeLabel(file.size)}</small></div>
+        <div><strong>{file.name}</strong><small>{file.authorName} · {new Date(file.createdAt).toLocaleString("zh-CN",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false})} · {attachmentSizeLabel(file.size)}</small></div>
       </div>
       <p>将在「{snapshot.name}」的项目文档中保存一份副本，项目成员可查看，Echo 可在本项目中引用。</p>
       <small>原消息和附件会保留。撤回原消息不会删除这份副本。</small>
@@ -134,7 +134,7 @@ export function ProjectChatLibrary({snapshot, mainOnly, active, onCount, onLocat
         {file.mime.startsWith("image/") ? <ChatMessageFile projectId={snapshot.id} file={file}
           preview={(f,src)=>show({id:f.id,src})}/> : <FileBadge name={file.name}/>}
         <div><strong title={file.name}>{file.name}</strong>
-          <small>{file.authorName} · {new Date(file.createdAt).toLocaleString()} · {attachmentSizeLabel(file.size)}</small>
+          <small>{file.authorName} · {new Date(file.createdAt).toLocaleString("zh-CN",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false})} · {attachmentSizeLabel(file.size)}</small>
         </div>
         <div className="project-library-actions">
           {file.promoted && !file.promoted.removed

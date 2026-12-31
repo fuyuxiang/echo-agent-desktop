@@ -312,7 +312,7 @@ export function ProjectMaterials({ project, account, sharedId, workspace, select
       <FileSearch {...{query,setQuery,type,setType}} label={filter==="output" ? "搜索文件名或任务" : canSearch ? "搜索文件名或正文" : "搜索文件名"}/>
       {filter==="docs" && <>
         {onWorkspaceSettings && <IconButton label="工作文件" onClick={()=>toggleWorkspace(!showWorkspace)}><FolderOpen size={16}/></IconButton>}
-        <Button aria-label="添加资料" disabled={busy || !writable} onClick={()=>void upload()}><Upload size={15}/>上传</Button>
+        <Button variant="primary" aria-label="添加资料" disabled={busy || !writable} onClick={()=>void upload()}><Upload size={15}/>上传</Button>
       </>}
     </div>
     <div className="project-files-list">
@@ -383,7 +383,7 @@ export function ProjectMaterials({ project, account, sharedId, workspace, select
         remote && `v${remote.version}`,
         remote?.indexStatus ? indexLabels[remote.indexStatus] : remote && (ready ? "已就绪" : remote.status === "failed" ? "处理失败" : "处理中"),
         remote?.ownerName || author, modified(remote?.updatedAt ?? local?.updatedAt),
-        attachmentSizeLabel(remote?.byteSize ?? local?.sizeBytes ?? 0),
+        (remote || local?.sizeBytes !== undefined) && attachmentSizeLabel(remote?.byteSize ?? local?.sizeBytes ?? 0),
         remote?.visualStatus === "unavailable" && "未识图",
       ];
       const selected = !!highlight && remote?.id===highlight;
