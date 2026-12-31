@@ -295,35 +295,39 @@ it("取消全部文档后不再要求逐项分析，引用选择不会跨账号�
   expect(screen.getByRole("checkbox", {name:/原文.pdf/})).not.toBeChecked();
 });
 
-it("新版执行只在下一步选文件，问答勾选不会变成执行授权", async () => {
-  const onSendForExecution = vi.fn();
-  render(view({...echo, taskChatFilesEnabled:true, onSendForExecution}));
-  paste(png);
-  await screen.findByRole("button", {name:"预览截图.png"});
+it("B 版将本人附件置于正文上方，回复不重复引用，交办只在消息菜单", () => {
+  const onExecuteMessage = vi.fn();
+  const reply = { id:"reply", sequence:2, createdAt:102, revision:1, author:{id:"echo",name:"Echo",kind:"echo" as const},
+    replyTo:original.id, text:"已阅读", references:[{kind:"message" as const,id:original.id,title:"原始资料"}] };
+  const {container} = render(view({...echo, messages:[original,reply],onExecuteMessage}));
+  const mine = container.querySelector('article[data-own]')!;
+  expect(mine.querySelector(".project-conversation__avatar")).toBeNull();
+  expect(mine.querySelector(".project-chat-files")!.compareDocumentPosition(mine.querySelector(".project-conversation__text")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(container.querySelectorAll(".project-conversation__quoted")).toHaveLength(1);
+  expect(screen.queryByText(/消息 · 原始资料/)).toBeNull();
+  expect(screen.queryByRole("button",{name:/交给 Echo 执行/})).toBeNull();
+  fireEvent.click(screen.getByRole("button",{name:"操作 Echo 的消息"}));
+  fireEvent.click(screen.getByRole("menuitem",{name:"交给 Echo 执行"}));
+  expect(onExecuteMessage).toHaveBeenCalledWith(reply);
+});
+
+it("去掉最后一个提及后清除分析选择和授权，保留群附件", async () => {
+  const v = render(view(echo));
+  paste(new File(["abc"],"报价.pdf"));
   await openAnalysis();
-  expect(screen.getByRole("checkbox", {name:/截图.png/})).toBeChecked();
-  fireEvent.click(screen.getByRole("button", {name:/交给 Echo 执行.*下一步选择附件/}));
-  await waitFor(() => expect(screen.queryByRole("button", {name:"预览截图.png"})).toBeNull());
-  expect(onSendForExecution).toHaveBeenCalledExactlyOnceWith({text:echo.draft,mentionIds:["echo"],pendingFileIds:[expect.any(String)]});
+  fireEvent.click(screen.getByRole("radio",{name:"仅文字"}));
+  v.rerender(view({...echo,draft:"普通群聊"}));
+  expect(screen.queryByRole("button",{name:/附件分析/})).toBeNull();
+  expect(screen.getByRole("button",{name:"移除报价.pdf"})).toBeVisible();
+  v.rerender(view(echo));
+  await openAnalysis();
+  expect(screen.getByRole("radio",{name:"自动"})).toBeChecked();
 });
 
-it("明确执行时原样分享群文件，只在普通发送时发起分析", async () => {
-  const onSend = vi.fn(), onSendForExecution = vi.fn();
-  render(view({...echo,onSend,onSendForExecution}));
-  paste(png);
-  await screen.findByRole("button", {name:"预览截图.png"});
-  fireEvent.click(screen.getByRole("button", {name:/执行.*不含群附件/}));
-  await waitFor(() => expect(screen.queryByRole("button", {name:"预览截图.png"})).toBeNull());
-  expect(onSendForExecution).toHaveBeenCalledExactlyOnceWith({text:echo.draft,mentionIds:["echo"],pendingFileIds:[expect.any(String)]});
-  expect(onSend).not.toHaveBeenCalled();
-});
-
-it("仅新版群里的普通 @Echo 问答使用新协议，执行、分工、本机和非 Echo 不传", async () => {
-  const onSend = vi.fn(), onSendForExecution = vi.fn(), onPlanTasks = vi.fn();
-  const props = {...echo,onSend,onSendForExecution,onPlanTasks};
+it("仅新版群里的普通 @Echo 问答使用新协议，分工、本机和非 Echo 不传", async () => {
+  const onSend = vi.fn(), onPlanTasks = vi.fn();
+  const props = {...echo,onSend,onPlanTasks};
   const v = render(view(props));
-  fireEvent.click(screen.getByRole("button", {name:"交给 Echo 执行"}));
-  await waitFor(() => expect(onSendForExecution).toHaveBeenCalledExactlyOnceWith({text:echo.draft,mentionIds:["echo"]}));
   v.rerender(view({...props, draft:"@Echo 提取任务"}));
   fireEvent.click(sendButton());
   await waitFor(() => expect(onPlanTasks).toHaveBeenCalledExactlyOnceWith([], {text:"@Echo 提取任务",mentionIds:["echo"]}));

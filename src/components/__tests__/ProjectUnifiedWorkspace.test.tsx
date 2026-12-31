@@ -238,7 +238,7 @@ it.each(["confirmed","retracted","changed","missing","overlap","separate"])("群
   expect(useProjectsStore.getState().projects[0].tasks).toHaveLength(1);
 });
 
-it.each(["existing message", "composer"])("starts one Echo task from the project group via %s", async entry => {
+it("starts one Echo task from an existing group message", async () => {
  const document = { id:"source-doc", familyId:"family", title:"原始报价.md", version:2, currentDocumentId:"source-doc",
    status:"ready" as const, ftsStatus:"ready" as const, byteSize:20, updatedAt:100 };
  const author = { id:"a", name:"项目负责人", kind:"human" as const };
@@ -250,7 +250,6 @@ it.each(["existing message", "composer"])("starts one Echo task from the project
  const privateDraftKey = 'project:p:team:["account","shared"]:private';
  useProjectsStore.setState({projects:[local]});
  useSessionsStore.getState().setDraft(privateDraftKey, "保留个人草稿");
- if (entry === "composer") useSessionsStore.getState().setDraft("project-chat:account:shared:attachments", JSON.stringify(messages[0].attachments));
  api.caps.mockResolvedValue({version:3, taskIdentity:true, projectConversation:true});
  let attempt = 0;
  api.request.mockImplementation(async (action, _projectId, body) => {
@@ -280,13 +279,10 @@ it.each(["existing message", "composer"])("starts one Echo task from the project
    expect(screen.queryByRole("textbox", {name:"项目消息"})).toBeNull();
    fireEvent.click(screen.getByRole("button", {name:"项目群"}));
    const input = await screen.findByRole("textbox", {name:"项目消息"});
-   if (entry === "composer") {
-     fireEvent.change(input, {target:{value:"@Echo 复核项目报价"}});
-     fireEvent.click(screen.getByRole("button", {name:"交给 Echo 执行"}));
-   } else {
-     fireEvent.click(screen.getByRole("button", {name:"操作 项目负责人 的消息"}));
-     fireEvent.click(screen.getByRole("menuitem", {name:"交给 Echo 执行"}));
-   }
+   fireEvent.change(input, {target:{value:"@Echo 保留群草稿"}});
+   expect(screen.queryByRole("button", {name:"交给 Echo 执行"})).toBeNull();
+   fireEvent.click(screen.getByRole("button", {name:"操作 项目负责人 的消息"}));
+   fireEvent.click(screen.getByRole("menuitem", {name:"交给 Echo 执行"}));
    const dialog = within(await screen.findByRole("dialog", {name:"交给 Echo 执行"}));
    expect(dialog.getByRole("textbox", {name:"需要 Echo 完成什么？"})).toHaveValue("复核项目报价");
    const run = dialog.getByRole("button", {name:"开始执行"});
@@ -300,8 +296,8 @@ it.each(["existing message", "composer"])("starts one Echo task from the project
    const requests = api.request.mock.calls.filter(([action]) => action === "createTask");
    expect(requests).toHaveLength(2);
    expect(requests[0][2]).toEqual(requests[1][2]);
-   expect(requests[0][2]).toMatchObject({sourceMessageId:entry === "composer" ? "message-2" : "message-1", assigneeId:"a"});
-   expect(api.request.mock.calls.filter(([action]) => action === "sendConversationMessage")).toHaveLength(entry === "composer" ? 1 : 0);
+   expect(requests[0][2]).toMatchObject({sourceMessageId:"message-1", assigneeId:"a"});
+   expect(api.request.mock.calls.filter(([action]) => action === "sendConversationMessage")).toHaveLength(0);
    expect(useSessionsStore.getState().drafts[privateDraftKey]).toBe("保留个人草稿");
    expect(await screen.findByRole("button", {name:"任务 · 复核项目报价"})).toBeVisible();
  } finally { download.mockRestore(); }

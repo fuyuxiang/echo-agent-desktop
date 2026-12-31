@@ -1141,19 +1141,6 @@ export function ProjectDetailView({
         const source = conversation.messages.find(item => item.id === message.id);
         if (source) executeChatMessage(source);
       } : undefined}
-      onSendForExecution={chatSharedId && canSendChat && onStartTeamWork ? async draft => {
-        const sent = await sendChat({ ...draft, mentionIds: draft.mentionIds.filter(id => chatHumans.some(member => member.id === id)) }, true);
-        if (!mounted.current || scopeAtRender.current !== chatScope) return;
-        try {
-          if (sent && await conversation.findMessage(sent.id)) {
-            if (mounted.current && scopeAtRender.current === chatScope)
-              executeChatMessage(sent);
-            return;
-          }
-        } catch { /* The acknowledged message remains available through the group. */ }
-        if (mounted.current && scopeAtRender.current === chatScope)
-          onToast?.("消息已发送，可在消息菜单中交给 Echo 执行。");
-      } : undefined}
       onProposeDecision={canSendChat ? message => openChatLibrary("memory", false, undefined, message) : undefined}
       onEditMessage={canSendChat ? editChatMessage : undefined} onRetractMessage={canSendChat ? retractChatMessage : undefined} canModerate={!!chatSharedId && workspace.snapshot?.role === "admin"}
       focusMessageId={focusMessage} onOpenTask={openTask} onOpenMessage={conversation.findMessage} onOpenReference={openChatReference}

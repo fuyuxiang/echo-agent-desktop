@@ -379,7 +379,7 @@ it("opens the same document version from a card and can locate its quoted source
   expect(screen.getByText("验收口径").tagName).toBe("STRONG");
   fireEvent.click(screen.getByRole("button", { name: /验收要求.md 版本 2/ }));
   expect(onOpenAttachment).toHaveBeenCalledWith("spec-v2");
-  fireEvent.click(screen.getByRole("button", { name: "消息 · 原始讨论" }));
+  fireEvent.click(screen.getByRole("button", { name: "周宁 · " + origin.text }));
   expect(screen.getByText(origin.text).closest("article")).toHaveFocus();
 });
 
@@ -424,7 +424,7 @@ it("separates edit from moderation and hides withdrawn text across the transcrip
   expect(screen.queryByRole("menuitem", { name: "编辑消息" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("menuitem", { name: "撤回消息" }));
   expect(retract).toHaveBeenCalledWith(current);
-  fireEvent.click(screen.getByRole("button", { name: "消息 · 已撤回消息" }));
+  fireEvent.click(screen.getByRole("button", { name: "周宁 · 消息已撤回" }));
   expect(screen.getByText("消息已撤回", { exact: true }).closest("article")).toHaveFocus();
 
   rerender(<Conversation messages={[current]} currentUserId="colleague" onEditMessage={edit} onRetractMessage={retract} />);
@@ -569,14 +569,14 @@ it("links a task through an explicit reply, then removes the secondary link when
 it("选中的 @Echo 只在正文高亮，退格一次连同自动空格删除，保留附件", async () => {
   const user = userEvent.setup();
   const onSend = vi.fn();
-  const { container } = render(<Conversation onSend={onSend} onSendForExecution={vi.fn()}
+  const { container } = render(<Conversation onSend={onSend}
     selectedAttachments={[{ id: "spec", title: "需求说明" }]} />);
   const input = screen.getByRole("textbox", { name: "项目消息" });
   await user.type(input, "请看 @Ec{Enter}");
   expect(input).toHaveValue("请看 @Echo ");
   expect(screen.queryByRole("button", { name: "移除提及 @Echo" })).toBeNull();
   expect(container.querySelector("mark")).toHaveTextContent("@Echo");
-  expect(screen.getByRole("button", { name: "交给 Echo 执行" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "交给 Echo 执行" })).toBeNull();
   await user.keyboard("{Backspace}");
   expect(input).toHaveValue("请看 ");
   expect(screen.queryByRole("button", { name: "交给 Echo 执行" })).toBeNull();

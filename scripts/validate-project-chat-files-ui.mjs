@@ -186,6 +186,13 @@ try {
       assert.ok(await photos.locator('img').evaluateAll(images => images.every(image =>
         getComputedStyle(image).objectFit === 'contain')), '群消息里的图片保留完整画面');
       assert.ok(await album.evaluate(item => item.scrollWidth <= item.clientWidth + 1));
+      const layout = await album.evaluate(node => {
+        const rect = sel => node.querySelector(sel).getBoundingClientRect();
+        const files = rect('.project-chat-files'), body = rect('.project-conversation__text');
+        return [!!node.dataset.own, !node.querySelector('.project-conversation__avatar'), files.bottom <= body.top,
+          Math.abs(body.right - files.right) < 1.5, Math.abs(body.right - node.getBoundingClientRect().right) < 1.5];
+      });
+      assert.deepEqual(layout, [true,true,true,true,true], "B 版本人靠右，附件在正文上方");
       await album.screenshot({path: join(output, width + '-files.png')});
       assert.deepEqual(errors, []);
       console.log('PASS', width, theme, 'paste, preview, dialogs, drafts, share, main-only attachment analysis');
