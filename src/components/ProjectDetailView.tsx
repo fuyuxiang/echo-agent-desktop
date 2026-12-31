@@ -1333,11 +1333,13 @@ export function ProjectDetailView({
           {panel.type === "activity" && <ProjectActivity draftScope={projectScope} project={{ ...live, tasks: visibleTasks }} sharedId={sharedId} workspace={workspace} onOpenTask={openTask} />}
           {(panel.type === "overview" || panel.type === "person") && conversationDetails}
           {resource && <ProjectResourcePreview project={live} resource={resource.value} organization={resource.organization}
-            reviewActions={previewTask && <ProjectTasks {...taskProps} mode="review" selectedTaskId={previewTask.id}
+            verifyForReview={!!previewTask?.remote && !!resource.value.output && !!workspace.snapshot?.reviewDocuments &&
+              previewTask.remote.assigneeId===actorId && (!previewTask.remote.deliveryStatus || previewTask.remote.deliveryStatus==="returned")}
+            reviewActions={verified=>previewTask && <ProjectTasks verifiedOutput={verified} {...taskProps} mode="review" selectedTaskId={previewTask.id}
               reviewOutput={resource.value.output} reviewDocument={previewDocument} />}
-            onUseForTeam={!onCloseEmbeddedGroup && sharedId && onStartTeamWork && !resource.localDiscussion && canEditTeamProject(workspace.snapshot?.role)
+            onUseForTeam={!resource.value.output && !onCloseEmbeddedGroup && sharedId && onStartTeamWork && !resource.localDiscussion && canEditTeamProject(workspace.snapshot?.role)
               ? chosen => useResource(chosen, true) : undefined}
-            onClose={popPanel} onUse={resource.localDiscussion && sharedId ? undefined : useResource} onOpenSession={openProjectSession}
+            onClose={popPanel} onUse={resource.localDiscussion && sharedId || resource.value.output && previewTask?.remote ? undefined : useResource} onOpenSession={openProjectSession}
             onTask={previewTask ? () => { popPanel(); if (!panels.some(p => p.type === "task" && p.id === previewTask.id)) openTask(previewTask.id); } : undefined}
             onDiscussion={previewSource ? () => openChatSource(previewSource.id, previewSource.shared) : undefined}
             inputs={previewTask?.local?.executionInputs ?? previewTask?.local?.inputResources} onInput={id => openAsset(id, !!previewTask?.remote && !previewTask.local?.executionInputs?.find(input => input.id === id)?.localOnly)}

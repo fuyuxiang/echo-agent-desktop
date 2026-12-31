@@ -165,7 +165,7 @@ export const bindTeamProjectSession = (sessionId: string, projectId: string, tas
 };
 
 export async function teamSubmitDelivery(projectId: string, taskId: string, filePath: string,
-  body: { expectedRevision: number; clientRequestId: string; note?: string }, operation = captureTeamProjectOperation()) {
+  body: { expectedRevision: number; clientRequestId: string; expectedFileRevision?: string; note?: string }, operation = captureTeamProjectOperation()) {
   operation.assertCurrent();
   const result = await invoke<{ delivery: ProjectDelivery; revision: number }>("org_project_submit_delivery", {
     request: { projectId, taskId, filePath, ...body }, expectedGeneration: operation.expectedGeneration,

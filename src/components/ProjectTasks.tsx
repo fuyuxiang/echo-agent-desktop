@@ -39,6 +39,7 @@ export interface ProjectTasksProps {
   executionGrant?: (row: UnifiedTask) => React.ReactNode;
   mode: "detail" | "review" | "create";
   reviewOutput?: TaskArtifact;
+  verifiedOutput?: {absolute:string; revision:string};
   reviewDocument?: ProjectChatAttachment;
   rows?: UnifiedTask[];
   chatExperts?: ProjectChatExpert[];
@@ -451,13 +452,9 @@ export function ProjectTasks(props: Props) {
     && !current.remote.deliveryStatus && !current.remote.delivery;
   const originalDiscussion = current?.remote && discussionSource?.shared
     ? taskDiscussionSource({ ...current, remote: undefined }, account, sharedId) : undefined;
-  const canPublishOutput = !reviewDocuments && discussionSource && (discussionSource.shared ? !!current?.remote && writable && props.sharedConversationEnabled : !!current?.private);
   const currentOutputs = current ? projectReviewOutputs(current, props.outputs ?? [], workspace.snapshot, actor) : [];
-  const shareAction = current && canPublishOutput && props.onPublishOutput && !taskIsWaiting(current)
-    ? state(current) === "completed" ? "发布到项目讨论"
-      : state(current) === "review" && current.remote && actor && current.remote.assigneeId === actor
-        ? "共享给全体成员评审" : undefined
-    : undefined;
+  const shareAction = current?.private && !discussionSource?.shared && discussionSource && props.onPublishOutput &&
+    !taskIsWaiting(current) && state(current)==="completed" ? "发布到项目讨论" : undefined;
   const review = async (row: UnifiedTask, reason?: string) => {
     const outputs = projectReviewOutputs(row, props.outputs ?? [], workspace.snapshot, actor);
     const check = () => {
@@ -598,6 +595,7 @@ export function ProjectTasks(props: Props) {
   if (props.mode === "review") {
     if (!current || current.id !== props.selectedTaskId || !canManage || activeRun) return null;
     if (reviewPanel) return reviewPanel;
+    if (current.remote && props.reviewOutput) return <p className="project-task-note">此组织服务尚未开通私密送审。文件仍保存在本机。</p>;
     const output = currentOutputs.find(file => props.reviewOutput && sameTaskOutput(file, props.reviewOutput));
     const document = (current.private || current.local?.originShared) && current.local?.delivery;
     const matches = props.reviewOutput ? !!output : document && props.reviewDocument
@@ -659,7 +657,9 @@ export function ProjectTasks(props: Props) {
         onClick={() => props.onOpenAsset?.(current.local!.delivery!.id, !current.private)}>
         交付文件 · {current.local.delivery.title}<ArrowUpRight size={14} />
       </InlineButton>}
-      {!!props.outputs?.some(o => o.sessionId === current.sessionId) && <section><h4>交付成果</h4><div className="project-output-grid">{props.outputs.filter(o => o.sessionId === current.sessionId).map(o => <div key={o.id}><InlineButton className="project-output-card" onClick={() => props.onPreviewOutput?.(o)}><FileText size={21} /><span><strong>{o.path.replace(/\\/g, "/").split("/").pop()}</strong><small>打开文件预览</small></span></InlineButton>{shareAction && currentOutputs.includes(o) && <InlineButton type="button" className="pd-btn pd-btn--small" onClick={() => props.onPublishOutput?.(o, current)}>{shareAction}</InlineButton>}</div>)}</div></section>}
+      {!reviewDocuments && current.remote?.assigneeId === actor && current.sessionId &&
+        !!currentOutputs.length && <p className="project-task-note">此组织服务尚未开通私密送审。文件仍保存在本机。</p>}
+      {(current.private || current.remote?.assigneeId === actor) && !!props.outputs?.some(o => o.sessionId === current.sessionId) && <section><h4>交付成果</h4><div className="project-output-grid">{props.outputs.filter(o => o.sessionId === current.sessionId).map(o => <div key={o.id}><InlineButton className="project-output-card" onClick={() => props.onPreviewOutput?.(o)}><FileText size={21} /><span><strong>{o.path.replace(/\\/g, "/").split("/").pop()}</strong><small>打开文件预览</small></span></InlineButton>{shareAction && currentOutputs.includes(o) && <InlineButton type="button" className="pd-btn pd-btn--small" onClick={() => props.onPublishOutput?.(o, current)}>{shareAction}</InlineButton>}</div>)}</div></section>}
       {(current.remote?.acceptance || current.local?.acceptance) && <section><h4>验收要求</h4><p>{current.remote?.acceptance ?? current.local?.acceptance}</p></section>}
       {originalSessionId && onOpenSession && <section aria-label="本机原会话"><h4>本机原会话</h4><p className="project-workspace-hint">原讨论上下文保留在本机。共享任务与公开执行报告可在本页查看。</p><InlineButton className="pd-btn" disabled={busy} onClick={() => void run(async () => {
         if (originalArchived) {
