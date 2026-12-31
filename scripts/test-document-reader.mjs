@@ -123,6 +123,24 @@ assert.match(chapter.parts[0].text,/KEEP/)
 assert.doesNotMatch(JSON.stringify(chapter),/PRIVATE/)
 const title = read('演示.pptx',pptx,'只看标题')
 assert.doesNotMatch(JSON.stringify(title.parts),/正文/)
+// A tool question can refine the host's constraints, never replace them.
+const task = {authorizedQuestions:['只看第2页','只看文字'],render:true}
+const restricted = read('x.pdf',bytes,'请给我完整图片',task)
+assert.deepEqual(restricted.renderPages,[])
+assert.deepEqual(restricted.parts.map(p=>p.page),[2])
+assert.doesNotMatch(JSON.stringify(restricted),/PRIVATE/)
+assert.equal(read('x.pdf',bytes,'第1页',{...task,pages:[1]}).allowTransfer,false)
+assert.equal(read('x.pdf',bytes,'摘要',{...task,pages:[1,2]}).allowTransfer,false)
+assert.equal(read('x.pdf',bytes,'第2页',{...task,authorizedQuestions:['不要联网']}).allowTransfer,false)
+assert.equal(read('x.pdf',bytes,'第2页',{...task,authorizedQuestions:[]}).allowTransfer,false)
+const restrictedRows = read('x.txt',Buffer.from('PRIVATE\nKEEP'),'读取整份',{authorizedQuestions:['只看第2行']})
+assert.match(JSON.stringify(restrictedRows), /KEEP/)
+assert.doesNotMatch(JSON.stringify(restrictedRows), /PRIVATE/)
+assert.equal(read('x.txt',Buffer.from('PRIVATE\nKEEP'),'第1行',{authorizedQuestions:['只看第2行']}).allowTransfer,false)
+const image = Buffer.from(slide.images[0].base64,'base64')
+assert.equal(read('x.png',image,'分析图片',{authorizedQuestions:['核对截图']}).images.length,1)
+assert.equal(read('x.png',image,'分析图片',{authorizedQuestions:['只看正文']}).images.length,0)
+
 // The optional candidate test uses the same sanitized Word package and
 // selected PDF that just passed the portable reader.
 if (process.argv[2] === '--fixtures') {

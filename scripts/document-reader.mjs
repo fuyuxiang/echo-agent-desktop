@@ -116,8 +116,27 @@ async function read({meta,bytes}) {
   const plan = planReading(meta)
   if (plan.blocked) return reject(plan.blocked)
   const ext = extname(meta.name).toLowerCase()
-  const scope = selection(meta.question, ext)
+  let scope = selection(meta.question, ext)
   if (scope.error) return reject(scope.error)
+  // Task grants come only from the desktop host. Plan each user instruction
+  // separately so model text cannot broaden a selection by adding more pages.
+  if (meta.authorizedQuestions !== undefined) {
+    const deny = () => reject('任务文档超出本轮授权范围，请重新确认文件、页码和传输范围。')
+    if (!plan.allowTransfer || !Array.isArray(meta.authorizedQuestions) || !meta.authorizedQuestions.length) return deny()
+    for (const question of meta.authorizedQuestions) {
+      if (typeof question !== 'string' || !question.trim()) return deny()
+      const grant = planReading({question,mode:'auto',multiFile:meta.multiFile})
+      const limited = selection(question,ext)
+      if (grant.blocked || !grant.allowTransfer || limited.error) return deny()
+      if (grant.pages && plan.pages?.some(page=>!grant.pages.includes(page))) return deny()
+      plan.pages ??= grant.pages
+      if (grant.visual === 'none') plan.visual = 'none'
+      if (Object.keys(limited).length) {
+        if (Object.keys(scope).length && JSON.stringify(scope)!==JSON.stringify(limited)) return deny()
+        scope = limited
+      }
+    }
+  }
   if (plan.pages && !['.pptx','.docx','.pdf'].includes(ext)) return reject('当前格式不支持分页，请指定行号或单元格。')
   const out = {parts:[],notices:[],images:[],allowTransfer:plan.allowTransfer, renderPages:[],renderSafe:false}
   const comparison = meta.multiFile && meta.tablePair && plan.allowTransfer && ['.csv','.xlsx'].includes(ext)
@@ -196,6 +215,10 @@ async function read({meta,bytes}) {
   } else if (ext === '.pdf') {
     const result = await pdfText(bytes,plan,out,meta,maxImages)
     if (result !== out) return result
+  } else if (meta.authorizedQuestions && ['.jpg','.jpeg','.png','.webp','.gif'].includes(ext)) {
+    if (!maxImages || !await options.capture(bytes, ext==='.jpg' ? 'image/jpeg' : 'image/'+ext.slice(1))) {
+      out.notices.push('截图未交给模型，无法确认图片内容。')
+    }
   } else if (['.csv','.txt','.md'].includes(ext)) {
     if (ext === '.csv' && bytes.length > 512*1024) return reject('CSV 超过 512 KiB，请拆分。')
     const text = decode(bytes)
