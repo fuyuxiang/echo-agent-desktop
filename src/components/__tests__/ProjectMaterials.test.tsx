@@ -158,3 +158,20 @@ it("本机项目收起群文件，团队按来源和权限展示三类文件并�
   expect(screen.getByText("owner.pdf")).toBeVisible();
   expect(screen.queryByText("other.pdf")).toBeNull();
 });
+
+it("不同页签分别保留筛选和滚动位置，退出授权后立刻收起旧团队条目",()=>{
+  const {view,props,workspace}=setup(project,true);
+  const search=()=>screen.getByRole("searchbox");
+  const list=()=>screen.getByRole("tabpanel").querySelector(".project-files-list")!;
+  fireEvent.change(search(),{target:{value:"报价"}});
+  list().scrollTop=115;
+  fireEvent.click(screen.getByRole("tab",{name:/任务成果/}));
+  expect(search()).toHaveValue("");
+  fireEvent.change(search(),{target:{value:"复盘"}});
+  fireEvent.keyDown(screen.getByRole("tab",{name:/任务成果/}),{key:"Home"});
+  expect(search()).toHaveValue("报价");
+  expect(list().scrollTop).toBe(115);
+  view.rerender(<ProjectMaterials {...props} workspace={{...workspace,snapshot:null,error:"无权访问"}}/>);
+  expect(screen.queryByText("报价.xlsx")).toBeNull();
+  expect(screen.getByText("无权访问")).toBeVisible();
+});

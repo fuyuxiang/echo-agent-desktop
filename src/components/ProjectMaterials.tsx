@@ -2,7 +2,7 @@ import { Button, IconButton, InlineButton } from "@/components/Button";
 import { ProjectChatLibrary, FileBadge, FileSearch } from "./ProjectChatLibrary";
 import { ProjectDeliveryPreview } from "./ProjectResourcePreview";
 import { attachmentSizeLabel } from "@/lib/attachment-preview";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { FileText, FolderOpen, MoreHorizontal, Upload, Trash2, Download, MessageSquareText } from "lucide-react";
 import type { TaskArtifact } from "@/lib/artifact-catalog";
 import type { ProjectResource } from "./ProjectResourcePreview";
@@ -57,6 +57,11 @@ export function ProjectMaterials({ project, account, sharedId, workspace, select
   const [preview, setPreview] = useState<string>();
   const [showWorkspace, toggleWorkspace] = useState(false);
   const highlighted = useRef<HTMLElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const views = useRef<Partial<Record<typeof filter,{query:string;type:string;top:number}>>>({});
+  useLayoutEffect(()=>{
+    if (list.current) list.current.scrollTop=views.current[filter]?.top ?? 0;
+  },[filter,preview]);
   useEffect(() => {
     if (filter === "docs" && highlight) highlighted.current?.scrollIntoView?.({block:"nearest"});
   }, [filter, highlight, workspace.snapshot]);
@@ -109,18 +114,31 @@ export function ProjectMaterials({ project, account, sharedId, workspace, select
   const needle = query.trim().toLocaleLowerCase();
   const matchesType = (name:string) => !type || (/\.(?:png|jpe?g|webp|gif|bmp|heic)$/i.test(name) === (type === "image"));
   const matchName = (name:string) => name.toLocaleLowerCase().includes(needle);
-  const available = documents.filter(row => !onAttach || !!sharedId || !row.local || isPersonalProjectDocument(row.local)
-    && (row.local.kind !== "file" || !localDocumentIds || localDocumentIds.includes(row.local.id)));
+  const hiddenSessions = new Set<string>();
+  for (const item of [...project.tasks, ...project.conversations]) {
+    const origin = item.originShared;
+    if (!origin || !item.sessionId) continue;
+    const taskId = "sharedTasks" in item ? item.sharedTasks?.[account]?.taskId :
+      "taskId" in origin && typeof origin.taskId==="string" ? origin.taskId : undefined;
+    if (!snapshot || !isProjectOriginVisible(origin, account, sharedId) || taskId && !remoteTasks.has(taskId))
+      hiddenSessions.add(item.sessionId);
+  }
+  const available = documents.filter(({local,remote}) => {
+    if (remote) return true;
+    if (!local || local.sourceSessionId && hiddenSessions.has(local.sourceSessionId)) return false;
+    const original = local.originShared?.documentId;
+    if (local.originShared && (!snapshot || original && !snapshot.assets.some(item=>item.id===original))) return false;
+    return !onAttach || !!sharedId || isPersonalProjectDocument(local) &&
+      (local.kind!=="file" || !localDocumentIds || localDocumentIds.includes(local.id));
+  });
   const docs = available.filter(row => row.remote || category(row) !== "output");
   const archived = available.filter(row => !row.remote && category(row) === "output");
   const rows = (filter === "output" ? archived : docs).filter(row => matchesType(row.name) &&
-    (matchName(row.name) || matches?.ids.includes(row.remote?.id ?? row.local?.id ?? "") ||
+    (matchName(row.name) || filter==="output" && matchName(source(row)?.title ?? "") || matches?.ids.includes(row.remote?.id ?? row.local?.id ?? "") ||
       (row.remote?.currentDocumentId && matches?.ids.includes(row.remote.currentDocumentId))));
-  const hiddenSessions = new Set([...project.tasks, ...project.conversations]
-    .filter(item => !isProjectOriginVisible(item.originShared, account, sharedId)).map(item => item.sessionId));
   const localOutputs = unarchivedProjectOutputs(outputs, assets).filter(o => !hiddenSessions.has(o.sessionId)
     && !snapshot?.runs?.some(r => r.sessionId === o.sessionId && r.actorId !== actorId));
-  const visibleOutputs = filter === "output" ? localOutputs.filter(o => matchesType(filename(o.path)) && matchName(filename(o.path))) : [];
+  const visibleOutputs = filter === "output" ? localOutputs.filter(o => matchesType(filename(o.path)) && (matchName(filename(o.path)) || matchName(bySession.get(o.sessionId)?.title ?? o.sessionTitle))) : [];
   const versions = snapshot?.tasks.flatMap(task => (task.deliveries ?? (task.delivery ? [task.delivery] : []))
     .filter(file => file.status === "published" || writable && actorId &&
       (file.submitterId === actorId || (file.reviewerId ? file.reviewerId === actorId : snapshot.role === "admin")))
@@ -133,7 +151,11 @@ export function ProjectMaterials({ project, account, sharedId, workspace, select
     {id:"output",label:"任务成果",count:archived.length + localOutputs.length + versions.length},
   ] as const;
   const switchTo = (tab: typeof filter) => {
-    setFilter(tab); setQuery(""); setType(""); setPreview(undefined); setHighlight(undefined); toggleWorkspace(false);
+    if (filter===tab) return;
+    if (list.current) views.current[filter]={query,type,top:list.current.scrollTop};
+    const previous=views.current[tab];
+    setFilter(tab); setQuery(previous?.query ?? ""); setType(previous?.type ?? "");
+    setPreview(undefined); setHighlight(undefined); toggleWorkspace(false);
   };
   const run = async (work: () => Promise<void>) => {
     if (lock.current) return;
@@ -192,7 +214,7 @@ export function ProjectMaterials({ project, account, sharedId, workspace, select
       finally { if (current.current.scope === scope) await workspace.refresh(); }
     }
     switchTo("docs");
-    setQuery("");
+    setQuery(""); setType("");
   });
   const isTeamSession = (id: string) => !!(bySession.get(id)?.originShared ||
     project.conversations.some(item => item.sessionId===id && item.originShared) ||
@@ -305,7 +327,7 @@ export function ProjectMaterials({ project, account, sharedId, workspace, select
     </div>}
     {snapshot && <section role="tabpanel" className="project-files-pane" hidden={filter!=="chat"}>
       <ProjectChatLibrary snapshot={snapshot} mainOnly={!!mainOnly} active={filter==="chat"} onCount={setCount} refresh={workspace.refresh}
-        onLocate={id=>onLocate?.(id)} onSaved={id=>{switchTo("docs");setHighlight(id);}}/>
+        onLocate={id=>onLocate?.(id)} onSaved={id=>{switchTo("docs");setQuery("");setType("");setHighlight(id);}}/>
     </section>}
     {filter!=="chat" && <section key={filter} role="tabpanel" className="project-files-pane">
     <div className="project-files-toolbar">
@@ -315,7 +337,7 @@ export function ProjectMaterials({ project, account, sharedId, workspace, select
         <Button variant="primary" aria-label="添加资料" disabled={busy || !writable} onClick={()=>void upload()}><Upload size={15}/>上传</Button>
       </>}
     </div>
-    <div className="project-files-list">
+    <div className="project-files-list" ref={list}>
     {filter==="output" && outputNotice}
     {highlight && !docs.some(r=>r.remote?.id===highlight) && <p role="status">文档已更新或暂不可见。<InlineButton onClick={()=>void workspace.refresh()}>刷新</InlineButton></p>}
     {canSearch && needle && !matches && <p className="project-workspace-hint" role="status">正在搜索文档正文…</p>}
@@ -333,12 +355,13 @@ export function ProjectMaterials({ project, account, sharedId, workspace, select
       </div>
     </section>}
     {!rows.length && !visibleOutputs.length && !visibleVersions.length && !showWorkspace && <div className="project-workspace-empty">
-      <FileText size={28} /><strong>{needle ? "没有匹配的文件" : filter === "output" ? "暂无任务成果" : "暂无资料"}</strong>
-      <p>{needle ? "试试其他关键词或切换分类。" : filter === "output" ? "任务生成的文件会显示在这里，也可从原任务中继续处理。" : writable ? "添加参考文件，供后续任务使用。" : "项目成员共享文件后会显示在这里。"}</p>
+      <FileText size={28} /><strong>{needle || type ? "没有匹配的文件" : filter === "output" ? "暂无任务成果" : "暂无资料"}</strong>
+      {(needle || type) && <Button variant="secondary" onClick={()=>{setQuery("");setType("");}}>清空筛选</Button>}
+      <p>{needle || type ? "试试其他关键词或切换分类。" : filter === "output" ? "任务生成的文件会显示在这里，也可从原任务中继续处理。" : writable ? "添加参考文件，供后续任务使用。" : "项目成员共享文件后会显示在这里。"}</p>
     </div>}
     {visibleVersions.map(({file,task})=><article key={file.id} className="project-library-row">
       <FileBadge name={file.title}/><div>
-        <InlineButton className="project-file-title" title={file.title} onClick={()=>setPreview(file.id)}>{file.title}</InlineButton>
+        <InlineButton className="project-file-title" title={file.title} onClick={()=>{views.current.output={query,type,top:list.current?.scrollTop ?? 0};setPreview(file.id);}}>{file.title}</InlineButton>
         <small>{task.title} · v{file.version} · {attachmentSizeLabel(file.byteSize)} · {modified(file.submittedAt)}</small>
       </div>
       <div className="project-library-actions">
