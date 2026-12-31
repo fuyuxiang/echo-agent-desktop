@@ -11,9 +11,12 @@ static BOOL render(CGPDFPageRef page, NSUInteger number, NSUInteger *remaining) 
     int angle = CGPDFPageGetRotationAngle(page);
     if (angle % 90 != 0 || CGRectIsEmpty(crop) || !isfinite(crop.size.width) ||
         !isfinite(crop.size.height)) return NO;
-    CGFloat scale = 1600.0 / MAX(crop.size.width, crop.size.height);
-    size_t w = lround((angle % 180 ? crop.size.height : crop.size.width) * scale);
-    size_t h = lround((angle % 180 ? crop.size.width : crop.size.height) * scale);
+    CGFloat width = angle % 180 ? crop.size.height : crop.size.width;
+    CGFloat height = angle % 180 ? crop.size.width : crop.size.height;
+    CGFloat scale = 1600.0 / MAX(width, height);
+    if (!isfinite(scale)) return NO;
+    size_t w = lround(width * scale);
+    size_t h = lround(height * scale);
     if (!w || !h || w > 1600 || h > 1600) return NO;
 
     CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
@@ -23,7 +26,13 @@ static BOOL render(CGPDFPageRef page, NSUInteger number, NSUInteger *remaining) 
     CGRect bounds = CGRectMake(0, 0, w, h);
     CGContextSetRGBFillColor(context, 1, 1, 1, 1);
     CGContextFillRect(context, bounds);
-    CGContextConcatCTM(context, CGPDFPageGetDrawingTransform(page, kCGPDFCropBox, bounds, 0, true));
+    // Core Graphics centers smaller pages without enlarging them. Scale the
+    // rotated crop box uniformly, leaving only fractional rounding space.
+    CGFloat fit = MIN(w / width, h / height);
+    CGContextTranslateCTM(context, (w - width * fit) / 2, (h - height * fit) / 2);
+    CGContextScaleCTM(context, fit, fit);
+    CGRect pageBounds = CGRectMake(0, 0, width, height);
+    CGContextConcatCTM(context, CGPDFPageGetDrawingTransform(page, kCGPDFCropBox, pageBounds, 0, true));
     CGContextDrawPDFPage(context, page);
     CGImageRef image = CGBitmapContextCreateImage(context);
     CGContextRelease(context);
