@@ -17,7 +17,7 @@ export async function startTeamExecutionOnce(account: string, projectId: string,
   try { return await start(); } finally { starting.delete(key); }
 }
 
-/** This session may already own a lease. Do not delete it or replay its turn. */
+/** Never replay a turn on a lost receipt. Only leased sessions can be recovered. */
 export class UnconfirmedExecution extends Error {}
 
 export async function claimTeamExecution(
@@ -30,9 +30,11 @@ export async function claimTeamExecution(
     return await teamProjectRequest<TeamProjectSnapshot>("claimTask", projectId, input, taskId, identity);
   } catch (error) {
     const message = String(error);
-    const unresolved = new UnconfirmedExecution("接手回执尚未确认，已保留本机执行。请刷新项目核对后再继续。");
+    const unresolved = new UnconfirmedExecution(input.sessionId
+      ? "接手结果未确认，已保留本机执行。请刷新项目核对后再继续。"
+      : "接手结果未确认，请刷新项目核对负责人后重试。");
     try { identity.assertCurrent(); } catch { throw unresolved; }
-    if (projectConnectionIssue(message) !== "connection" && !/网络|超时|断开|响应无效|连接失败/.test(message)) throw error;
+    if (projectConnectionIssue(message) !== "connection" && !/网络|超时|断开|响应无效|连接(?:失败|中断)/.test(message)) throw error;
     if (!input.sessionId || !actor) throw unresolved;
     let snapshot: TeamProjectSnapshot;
     try {

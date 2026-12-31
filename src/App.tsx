@@ -4053,7 +4053,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       return sessionId;
     } catch (error) {
       const uncertain = error instanceof UnconfirmedExecution;
-      if (!claimed && !uncertain) {
+      const retain = claimed || (uncertain && project.executionLeases);
+      if (!retain) {
         if (sessionId) await discardUnstartedTask(sessionId, cwd);
         if (groupId) { try { await groupDelete(groupId, false); } catch { /* Keep the local group available for manual cleanup. */ } }
       } else if (sessionId) {
@@ -4064,7 +4065,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         identity.assertCurrent();
         sessionsStore.getState().upsert({ sessionId, title: `${project.name} · ${task.title}`, cwd, projectId: localProject?.id, projectAccount: account, currentModelId: model, permissionMode, status: "failed" });
       }
-      if ((claimed || uncertain) && (sessionId || groupId)) showActionToast(uncertain ? "请核对已有执行后继续" : "任务已接手，请检查已有执行后继续", [{ label: "打开已有执行", onClick: () => {
+      if (retain && (sessionId || groupId)) showActionToast(uncertain ? "请核对已有执行后继续" : "任务已接手，请检查已有执行后继续", [{ label: "打开已有执行", onClick: () => {
         void (async () => {
           identity.assertCurrent();
           if (groupId) {

@@ -52,7 +52,7 @@ it("checks the exact live claim after a lost reply without creating another sess
 });
 
 it("keeps an unresolved claim for manual recovery instead of sending again", async () => {
-  call.mockRejectedValueOnce("offline").mockRejectedValueOnce("offline");
+  call.mockRejectedValueOnce("连接中断").mockRejectedValueOnce("offline");
   await expect(claim()).rejects.toBeInstanceOf(UnconfirmedExecution);
   call.mockRejectedValueOnce("offline").mockResolvedValueOnce({
     ...snapshot, tasks: [{ ...task, activeExecution: { ...lease, runId: "already-started" } }],
