@@ -52,7 +52,7 @@ try {
   await page.getByRole('button',{name:'保存',exact:true}).click();
   await page.getByRole('dialog').waitFor({state:'hidden'});
   assert(await page.evaluate(()=>window.reviewCalls.some(call=>call.command==='agents_configure_definition'&&call.args.settings.skills.includes('analysis')&&call.args.settings.model==='organization/model')));
-  await page.goto(base+'&surface=projects&discussionScopes=1&groupSettings');
+  await page.goto(base+'&surface=projects&discussionScopes=1&groupSettings&documentPlan');
   await page.getByRole('heading',{name:'项目',exact:true}).waitFor();
   await page.getByText('从侧边栏打开或新建项目。', {exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'新建团队项目'}).count(),0);
   await page.screenshot({path:join(output,`${width}-${theme}-projects.png`),fullPage:true});
