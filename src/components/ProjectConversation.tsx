@@ -54,7 +54,7 @@ export interface ProjectConversationProps {
   assignmentSourceId?: string;
   decisionSuggestion?: { sourceId: string; card: ReactNode };
   taskOptions?: Attachment[];
-  renderTaskCard?: (taskId: string) => ReactNode;
+  renderTaskCard?: (taskId: string, messageId: string) => ReactNode;
   mentionRequest?: MentionRequest;
   onMentionHandled?: () => void;
   onAddExpert?: () => void;
@@ -773,7 +773,8 @@ export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnable
                     if (reference.kind === "message" && references.findIndex(item => item.kind === "message"
                       && item.id === reference.id && item.title === reference.title) !== index) return null;
                     if (reference.kind === "task" && renderTaskCard) {
-                      const card = renderTaskCard(reference.id);
+                      if (references.findIndex(ref=>ref.kind==="task" && ref.id===reference.id)!==index) return null;
+                      const card = renderTaskCard(reference.id,message.id);
                       if (card) return <div className="project-conversation__task" key={`task:${reference.id}`}>{card}</div>;
                     }
                     const open = referenceAction(reference);

@@ -2,6 +2,7 @@ import { Button as MaiaButton } from "@/components/ui/button";
 import { ProjectExecutionGrant } from "./ProjectExecutionGrant";
 import { ProjectParticipantsButton } from "./ProjectParticipantsButton";
 import { ProjectTasks } from "./ProjectTasks";
+import { ProjectExecutionCard } from "./ProjectExecutionCard";
 import { ProjectFileDialog } from "./ProjectFileDialog";
 import { ProjectMaterials } from "./ProjectMaterials";
 import { ProjectReminderDialog } from "./ProjectReminderDialog";
@@ -664,7 +665,10 @@ export function ProjectDetailView({
     for (const row of chatRows) {
       const source = taskDiscussionSource(chatSharedId ? row : { ...row, remote: undefined }, sharingAccount, sharedId);
       const ids = new Set(source?.shared === !!chatSharedId ? [source.id] : []);
-      if (!!row.local?.originShared === !!chatSharedId) row.local?.sourceMessageIds?.forEach(id => ids.add(id));
+      if (chatSharedId) {
+        const primary = row.remote?.sourceMessageId ?? row.remote?.sourceMessageIds?.[0] ?? row.local?.sourceMessageId;
+        if (primary) ids.add(primary);
+      } else if (!row.local?.originShared) row.local?.sourceMessageIds?.forEach(id => ids.add(id));
       for (const id of ids) link(id, { kind: "task", id: chatSharedId ? row.remote!.id : row.id, title: chatSharedId ? row.title : row.local!.title });
     }
     for (const decision of chatDecisions) if (decision.sourceMessageId) link(decision.sourceMessageId,
@@ -1072,12 +1076,20 @@ export function ProjectDetailView({
     }
     return index;
   }, [chatRows, outputs, workspace.snapshot, actorId]);
-  const renderCard = (id: string) => {
+  const renderCard = (id: string, messageId:string) => {
     const row = rowIndex.get(id);
     if (!row || !chatRowSet.has(row)) return null;
     const state = status(row);
     const name = chatSharedId ? row.title : row.local!.title;
     const output = cardOutputs.get(row.id);
+    const task = row.remote;
+    if (task && workspace.snapshot && chatSharedId) {
+      const origin = task.sourceMessageId ?? task.sourceMessageIds?.[0] ?? row.local?.sourceMessageId;
+      if (origin && origin!==messageId || !origin && !task.assignmentId) return null;
+      if (origin) return <ProjectExecutionCard key={task.id} task={task} state={state} snapshot={workspace.snapshot}
+        actor={actorId} output={output} onOpen={()=>openTask(id)} onExecution={onOpenTeamExecution}
+        onOrigin={()=>void openChatSource(origin,true)} onPreview={file=>openResource({output:file})}/>;
+    }
     return <InlineButton className="project-linked-task" aria-label={`任务 · ${name}`} onClick={() => openTask(id)}>
       <SquareCheck size={16} /><strong>{name}</strong><ProjectStatus status={state} />
       <small>{[row.remote?.assigneeName, row.local?.dueAt, row.local?.delivery?.title,

@@ -60,7 +60,7 @@ export function ProjectSidePanel({ title, titleSuffix, drawer, children, onClose
     </header>
     <div className="project-panel-content">{children}</div>
   </aside>;
-  if (centered) return createPortal(<div className="modal-overlay project-file-overlay project-centered-panel" onClick={event=>{
+  if (centered) return createPortal(<div className="modal-overlay project-file-overlay project-hub project-centered-panel" onClick={event=>{
     event.stopPropagation();
     if(event.target === event.currentTarget) onClose();
   }}>{content}</div>, document.body);
