@@ -10,7 +10,7 @@ const server = await createUiReviewServer(0, { fixture: '/scripts/fixtures/exper
 let browser;
 try {
   browser = await (await reviewChromium()).launch({ headless: true, ...(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : {}) });
-  for (const [width, theme] of [[1440, 'light'], [1280, 'dark'], [420, 'light']]) {
+  for (const [width, theme] of [[1440, 'light'], [1280, 'dark'], [420, 'light'], [360, 'dark'], [444, 'light'], [680, 'dark']]) {
     const page = await browser.newPage({ viewport: { width, height: 850 } });
     page.setDefaultTimeout(10000);
     const errors = [];
@@ -164,6 +164,7 @@ try {
       await chips.getByText(report).waitFor();
       const cards = await chips.locator('.project-chat-draft').evaluateAll(items => items.map(item => item.getBoundingClientRect().y));
       assert.equal(cards.length, 2);
+      assert.ok(await chips.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'待发附件不横向溢出');
       assert.equal(cards[0], cards[1], '图片和文档并排显示');
       assert.equal(await settings.getAttribute('aria-expanded'), 'false');
       await group.screenshot({path: join(output, width + '-attachments.png')});
