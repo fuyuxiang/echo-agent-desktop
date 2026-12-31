@@ -1,0 +1,72 @@
+// Embedded in the app executable. The parent supplies a sandboxed working
+// directory and page numbers only. Never open links, annotations or actions.
+#import <Foundation/Foundation.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <ImageIO/ImageIO.h>
+
+static BOOL render(CGPDFPageRef page, NSUInteger number, NSUInteger *remaining) {
+    if (!page) return NO;
+    CGRect crop = CGPDFPageGetBoxRect(page, kCGPDFCropBox);
+    int angle = CGPDFPageGetRotationAngle(page);
+    if (angle % 90 != 0 || CGRectIsEmpty(crop) || !isfinite(crop.size.width) ||
+        !isfinite(crop.size.height)) return NO;
+    CGFloat scale = 1600.0 / MAX(crop.size.width, crop.size.height);
+    size_t w = lround((angle % 180 ? crop.size.height : crop.size.width) * scale);
+    size_t h = lround((angle % 180 ? crop.size.width : crop.size.height) * scale);
+    if (!w || !h || w > 1600 || h > 1600) return NO;
+
+    CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef context = CGBitmapContextCreate(NULL, w, h, 8, 4*w, rgb, (CGBitmapInfo)kCGImageAlphaNoneSkipLast);
+    CGColorSpaceRelease(rgb);
+    if (!context) return NO;
+    CGRect bounds = CGRectMake(0, 0, w, h);
+    CGContextSetRGBFillColor(context, 1, 1, 1, 1);
+    CGContextFillRect(context, bounds);
+    CGContextConcatCTM(context, CGPDFPageGetDrawingTransform(page, kCGPDFCropBox, bounds, 0, true));
+    CGContextDrawPDFPage(context, page);
+    CGImageRef image = CGBitmapContextCreateImage(context);
+    CGContextRelease(context);
+    if (!image) return NO;
+
+    NSMutableData *png = [NSMutableData data];
+    CGImageDestinationRef dest = CGImageDestinationCreateWithData(
+        (__bridge CFMutableDataRef)png, CFSTR("public.png"), 1, NULL);
+    if (dest) CGImageDestinationAddImage(dest, image, NULL);
+    CGImageRelease(image);
+    if (!dest) return NO;
+    BOOL ok = CGImageDestinationFinalize(dest);
+    CFRelease(dest);
+    if (!ok || png.length > 5 * 1024 * 1024 || png.length > *remaining) return NO;
+    *remaining -= png.length;
+    NSString *path = [NSString stringWithFormat:@"page-%lu.png", (unsigned long)number];
+    return [png writeToFile:path options:NSDataWritingWithoutOverwriting error:NULL];
+}
+
+static BOOL extract(CGPDFDocumentRef pdf, NSArray<NSString *> *args) {
+    if (CGPDFDocumentIsEncrypted(pdf)) return NO;
+    size_t count = CGPDFDocumentGetNumberOfPages(pdf);
+    if (!count || count > 10000) return NO;
+    NSMutableString *pages = [NSMutableString string];
+    for (size_t i = 0; i < count; i++) [pages appendString:@"\f"];
+    if (![[pages dataUsingEncoding:NSUTF8StringEncoding] writeToFile:@"pages.txt"
+             options:NSDataWritingWithoutOverwriting error:NULL]) return NO;
+    NSUInteger remaining = 12 * 1024 * 1024;
+    for (NSUInteger i = 2; i < args.count; i++) @autoreleasepool {
+        NSInteger n = args[i].integerValue;
+        if (n < 1 || (size_t)n > count || !render(CGPDFDocumentGetPage(pdf, n), n, &remaining)) return NO;
+    }
+    return YES;
+}
+
+int echo_document_pdf(void) {
+    @autoreleasepool {
+        NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
+        if (args.count < 3 || args.count > 14) return 1;
+        NSURL *url = [NSURL fileURLWithPath:@"input.pdf"];
+        CGPDFDocumentRef pdf = CGPDFDocumentCreateWithURL((__bridge CFURLRef)url);
+        if (!pdf) return 1;
+        BOOL ok = extract(pdf, args);
+        CGPDFDocumentRelease(pdf);
+        return ok ? 0 : 1;
+    }
+}

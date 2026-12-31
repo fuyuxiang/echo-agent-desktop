@@ -8,16 +8,16 @@ pub(crate) fn ready(name: &str) -> bool {
     backend(name).is_some()
 }
 
-fn backend(name: &str) -> Option<&'static Path> {
-    // Add a bundled resource root only after offline installer, isolation and
-    // font tests have passed on that platform. Never search PATH or use Office
-    // associations. Windows has no approved network-isolated backend yet.
-    let verified: &[(&str, &str, &str)] = &[];
-    let ext = Path::new(name).extension()?.to_str()?;
-    verified
-        .iter()
-        .find(|(os, format, _)| *os == std::env::consts::OS && ext.eq_ignore_ascii_case(format))
-        .map(|(_, _, root)| Path::new(root))
+fn backend(name: &str) -> Option<std::path::PathBuf> {
+    // Only the installed app's own PDF helper has been accepted on Apple Silicon.
+    // The other platform/format combinations stay closed, regardless of PATH.
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        || !Path::new(name).extension()?.eq_ignore_ascii_case("pdf")
+        || !Path::new("/usr/bin/sandbox-exec").is_file()
+    {
+        return None;
+    }
+    std::env::current_exe().ok()?.canonicalize().ok()
 }
 
 pub(crate) async fn render(
@@ -35,7 +35,7 @@ pub(crate) async fn render(
             .unwrap_or_default()
             .to_ascii_lowercase();
         isolated::run(
-            root,
+            &root,
             bytes,
             &kind.to_string_lossy(),
             pages,
@@ -43,7 +43,17 @@ pub(crate) async fn render(
             text,
         )
         .await
-        .map_err(|_| "无法安全核对本次分页，请提供定稿 PDF。".into())
+        .map_err(|e| {
+            match e.kind() {
+                std::io::ErrorKind::TimedOut => "本机整页转换超时，请减少页数后重试。",
+                std::io::ErrorKind::WouldBlock => "本机转换器正在使用，请稍后重试。",
+                std::io::ErrorKind::InvalidInput => "页码或文件大小超出本机整页转换上限。",
+                std::io::ErrorKind::OutOfMemory => "本机渲染内存超限，请拆分文件。",
+                std::io::ErrorKind::InvalidData => "本机渲染结果或页数未通过校验，未核对整页。",
+                _ => "本机隔离转换未完成，请检查安装包或提供定稿 PDF。",
+            }
+            .into()
+        })
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
@@ -78,16 +88,13 @@ mod isolated {
     #[cfg(target_os = "macos")]
     fn sandbox(root: &Path, work: &Path, binary: &str) -> Command {
         let mut cmd = Command::new("/usr/bin/sandbox-exec");
-        cmd.arg("-D").arg(format!("tools={}", root.display()))
-            .arg("-D").arg(format!("work={}", work.display()))
-            .arg("-p").arg(concat!(
-                "(version 1)(deny default)",
-                "(allow process-exec process-fork sysctl-read mach-lookup file-read-metadata)",
-                "(allow file-read* (literal \"/\") (subpath (param \"tools\")) (subpath \"/System\")",
-                "(subpath \"/usr/lib\") (subpath \"/usr/share\") (subpath \"/Library/Fonts\")",
-                "(subpath \"/dev\") (subpath \"/private/etc/fonts\"))",
-                "(allow file-read* file-write* (subpath (param \"work\")) (literal \"/dev/null\"))"
-            )).arg(root.join(binary));
+        cmd.arg("-D")
+            .arg(format!("tools={}", root.join(binary).display()))
+            .arg("-D")
+            .arg(format!("work={}", work.display()))
+            .arg("-p")
+            .arg(include_str!("document-render.sb"))
+            .arg(root.join(binary));
         cmd
     }
 
@@ -192,6 +199,33 @@ mod isolated {
         }
         let mut child = cmd.spawn()?;
         let _guard = Group(child.id().ok_or(io::ErrorKind::Interrupted)? as i32);
+        #[cfg(target_os = "macos")]
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return if status.success() {
+                    Ok(())
+                } else {
+                    Err(io::Error::other("converter failed"))
+                };
+            }
+            // macOS ignores RLIMIT_AS for many allocations. Poll the actual resident set.
+            let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::uninit();
+            let len = std::mem::size_of_val(&info) as i32;
+            let read = unsafe {
+                libc::proc_pidinfo(
+                    _guard.0,
+                    libc::PROC_PIDTASKINFO,
+                    0,
+                    info.as_mut_ptr().cast(),
+                    len,
+                )
+            };
+            if read == len && unsafe { info.assume_init() }.pti_resident_size > 768 * MIB as u64 {
+                return Err(io::ErrorKind::OutOfMemory.into());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        #[cfg(target_os = "linux")]
         require(child.wait().await?.success())
     }
 
@@ -244,7 +278,9 @@ mod isolated {
         visible_count: Option<u32>,
         text: Option<&str>,
     ) -> io::Result<Vec<Image>> {
-        require(!bytes.is_empty() && bytes.len() <= 5 * MIB && (1..=12).contains(&pages.len()))?;
+        if bytes.is_empty() || bytes.len() > 5 * MIB || !(1..=12).contains(&pages.len()) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         require(
             pages
                 .iter()
@@ -252,12 +288,19 @@ mod isolated {
                 .all(|(i, p)| *p > 0 && !pages[..i].contains(p)),
         )?;
         let _slot = SLOT.try_acquire().map_err(|_| io::ErrorKind::WouldBlock)?;
-        let dir = tempfile::tempdir()?;
+        let dir = tempfile::Builder::new()
+            .prefix("echo-doc-render-")
+            .tempdir()?;
         let work = dir.path().canonicalize()?;
         let work = work.as_path();
         timeout(Duration::from_secs(25), async {
+            let write_snapshot = |name: &str| {
+                use std::io::Write;
+                std::fs::OpenOptions::new().write(true).create_new(true).mode(0o400)
+                    .open(work.join(name))?.write_all(bytes)
+            };
             match kind {
-                "pdf" if bytes.starts_with(b"%PDF-") => std::fs::write(work.join("input.pdf"), bytes)?,
+                "pdf" if bytes.starts_with(b"%PDF-") => write_snapshot("input.pdf")?,
                 "docx" | "pptx" if bytes.starts_with(b"PK\x03\x04") => {
                     let (source, export) = if kind == "docx" {
                         require(text.is_some_and(|t| !t.trim().is_empty()))?;
@@ -266,14 +309,18 @@ mod isolated {
                         require(visible_count.is_some())?;
                         ("input.pptx", r#"pdf:impress_pdf_Export:{"ExportHiddenSlides":{"type":"boolean","value":"false"},"ExportNotesPages":{"type":"boolean","value":"false"}}"#)
                     };
-                    std::fs::write(work.join(source), bytes)?;
+                    write_snapshot(source)?;
                     execute(root, work, "office/soffice", &["--headless", "--norestore", "--nodefault",
                         "--nofirststartwizard", "--convert-to", export, "--outdir", ".", source]).await?;
                 }
                 _ => return Err(io::ErrorKind::InvalidInput.into())
             }
             require(read(&work.join("input.pdf"), 32 * MIB)?.starts_with(b"%PDF-"))?;
-            execute(root, work, "poppler/bin/pdftotext", &["-enc", "UTF-8", "input.pdf", "pages.txt"]).await?;
+            let numbers: Vec<_> = pages.iter().map(u32::to_string).collect();
+            let mut args = vec!["--echo-document-pdf"];
+            args.extend(numbers.iter().map(String::as_str));
+            let binary = root.file_name().and_then(|s| s.to_str()).ok_or(io::ErrorKind::InvalidInput)?;
+            execute(root.parent().ok_or(io::ErrorKind::InvalidInput)?, work, binary, &args).await?;
             let extracted = read(&work.join("pages.txt"), 3 * MIB)?;
             let body = std::str::from_utf8(&extracted).map_err(|_| io::ErrorKind::InvalidData)?;
             let count = body.matches('\x0c').count() as u32;
@@ -293,10 +340,7 @@ mod isolated {
             let mut output = Vec::new();
             let mut size = 0;
             for page in pages {
-                let number = page.to_string();
-                execute(root, work, "poppler/bin/pdftoppm", &["-f", &number, "-l", &number,
-                    "-singlefile", "-hide-annotations", "-scale-to", "1600", "-png", "input.pdf", "page"]).await?;
-                let path = work.join("page.png");
+                let path = work.join(format!("page-{page}.png"));
                 let png = read(&path, 5 * MIB)?;
                 std::fs::remove_file(&path)?;
                 size += png.len();
@@ -341,6 +385,18 @@ mod isolated {
             std::fs::create_dir(&work).unwrap();
             std::fs::write(work.join("public"), "permitted").unwrap();
             std::fs::write(parent.join("secret"), "forbidden").unwrap();
+            std::fs::write(work.join("input.pdf"), "read-only").unwrap();
+            assert!(
+                execute(Path::new("/usr/bin"), &work, "touch", &["input.pdf"])
+                    .await
+                    .is_err()
+            );
+            assert!(
+                execute(Path::new("/usr/bin"), &work, "touch", &["../outside"])
+                    .await
+                    .is_err()
+            );
+            assert!(!parent.join("outside").exists());
             let root = Path::new("/usr/bin");
             execute(root, &work, "wc", &["-c", "public"]).await.unwrap();
             assert!(execute(root, &work, "wc", &["-c", "../secret"])
@@ -376,7 +432,25 @@ mod isolated {
             assert!(run(root, &pdf, "pdf", &[1], Some(1), None).await.is_err());
             let pages = run(root, &pdf, "pdf", &[2], Some(2), None).await.unwrap();
             assert_eq!(pages.len(), 1);
-            assert!(pages[0].data.starts_with("iVBOR"));
+            let bytes = STANDARD.decode(&pages[0].data).unwrap();
+            let image = image::load_from_memory(&bytes).unwrap().into_rgb8();
+            let center = image.get_pixel(image.width() / 2, image.height() / 2);
+            assert!(center.0.iter().all(|&c| c < 120));
+            assert!(image.get_pixel(5, 5).0.iter().all(|&c| c > 190));
+            assert!(run(root, &pdf, "pdf", &[2, 2], Some(2), None)
+                .await
+                .is_err());
+            assert!(run(root, &pdf, "pdf", &[3], Some(2), None).await.is_err());
+            assert!(run(root, &pdf, "pdf", &[1; 13], Some(2), None)
+                .await
+                .is_err());
+        }
+
+        #[tokio::test]
+        #[ignore = "requires candidate Office renderer and synthetic fixtures"]
+        async fn offline_office() {
+            let renderer = std::env::var("ECHO_TEST_RENDER_ROOT").unwrap();
+            let root = Path::new(&renderer);
             let doc = std::fs::read(std::env::var("ECHO_TEST_RENDER_WORD").unwrap()).unwrap();
             let pages = run(root, &doc, "docx", &[2], None, Some("FIRST\x0cSECOND"))
                 .await
@@ -419,14 +493,12 @@ mod tests {
 
     #[test]
     fn unapproved_platforms_and_formats_never_launch_an_installed_converter() {
-        for name in [
-            "test.docx",
-            "test.pptx",
-            "test.pdf",
-            "test.doc",
-            "test.ppt",
-            "test.exe",
-        ] {
+        assert_eq!(
+            ready("test.PDF"),
+            cfg!(all(target_os = "macos", target_arch = "aarch64"))
+                && Path::new("/usr/bin/sandbox-exec").is_file()
+        );
+        for name in ["test.docx", "test.pptx", "test.doc", "test.ppt", "test.exe"] {
             assert!(!ready(name));
         }
     }

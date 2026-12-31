@@ -436,7 +436,8 @@ impl Request {
                             data.images.push(image);
                         }
                     }
-                    _ => reading.notices.push("转换失败，未核对整页。".into()),
+                    Err(reason) => reading.notices.push(reason),
+                    _ => reading.notices.push("转换页数不符，未核对整页。".into()),
                 }
             }
             prior_totals = reading.take_totals(files.len(), i);
