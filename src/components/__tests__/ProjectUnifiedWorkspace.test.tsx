@@ -39,14 +39,21 @@ beforeEach(()=>{
  api.request.mockResolvedValue(structuredClone(snapshot));
 });
 
+const docCaps = {
+  projectEchoAnalysis:true, projectEchoRevision:7, projectEchoDocuments:true, projectEchoMainOnly:true, documentPlanVersion:1 as const,
+  documentSettings: {projectEchoMainOnly:true,revision:3,modelId:null,scopeOptions:[],modelOptions:[],scopeIds:[],activeModelId:"chat",canManage:false,
+    inputServices:{analysis:true,documents:true,chat:"main.org"},
+    documentCapabilities:{status:"verified" as const,revision:"a".repeat(64),host:"main.org",model:"chat",mainImages:2,scopedPdf:false}},
+};
 it("群聊重试沿用原授权和请求标识，取消分析后保留群文件并换用新标识", async () => {
-  api.caps.mockResolvedValue({ version:6, projectConversation:true, projectChatFiles:true, projectEchoAnalysis:true,
-    projectEchoRevision:76, projectEchoDocuments:true, projectEchoVision:"vision" });
+  api.caps.mockResolvedValue({ version:6, projectConversation:true, projectChatFiles:true,
+    ...docCaps, projectEchoRevision:76 });
   const sends: Record<string, unknown>[] = [];
   api.request.mockImplementation(async (action, _id, body) => {
     if (action === "list") return [snapshot];
     if (action === "snapshot") return snapshot;
     if (action === "conversation") return {messages:[], experts:[]};
+    if (action === "conversationSettings") return docCaps.documentSettings;
     if (action === "sendConversationMessage") {
       sends.push(body);
       if (sends.length < 3) throw new Error("连接中断 " + sends.length);
@@ -69,6 +76,7 @@ it("群聊重试沿用原授权和请求标识，取消分析后保留群文件�
   fireEvent.click(send);
   await screen.findByText("连接中断 2");
   expect(sends[1]).toEqual(sends[0]);
+  fireEvent.click(screen.getByRole("button", {name:/附件分析/}));
   fireEvent.click(screen.getByRole("checkbox", {name:/资料.txt/}));
   fireEvent.click(send);
   await waitFor(() => expect(input).toHaveValue(""));
@@ -77,13 +85,14 @@ it("群聊重试沿用原授权和请求标识，取消分析后保留群文件�
 });
 
 it("模型配置变化后可刷新分析能力，保留附件并等用户重新勾选和发送", async () => {
-  const caps = { version:6, projectConversation:true, projectChatFiles:true, projectEchoAnalysis:true };
-  api.caps.mockResolvedValue({...caps, projectEchoRevision:4, projectEchoVision:"ocr"});
+  const caps = { version:6, projectConversation:true, projectChatFiles:true, ...docCaps };
+  api.caps.mockResolvedValue({...caps, projectEchoRevision:4});
   const sends: Record<string, unknown>[] = [];
   api.request.mockImplementation(async (action, _id, body) => {
     if (action === "list") return [snapshot];
     if (action === "snapshot") return snapshot;
     if (action === "conversation") return {messages:[], experts:[]};
+    if (action === "conversationSettings") return docCaps.documentSettings;
     if (action === "sendConversationMessage") {
       sends.push(body);
       if (sends.length === 1) throw new Error("组织模型配置已变化，请刷新分析能力并重新确认附件");
@@ -96,12 +105,13 @@ it("模型配置变化后可刷新分析能力，保留附件并等用户重新�
   const input = await screen.findByRole("textbox", {name:"项目消息"});
   fireEvent.change(input, {target:{value:"@Echo 读图"}});
   fireEvent.drop(input, {dataTransfer:{files:[new File(["abc"], "截图.png")]}});
-  await screen.findByText(/图片仅识别文字/);
+  await screen.findByRole("button",{name:/附件分析/});
   fireEvent.click(screen.getByRole("button", {name:"发送项目消息"}));
   const refresh = await screen.findByRole("button", {name:"刷新分析能力"});
   expect(sends[0].echoRequest).toMatchObject({gatewayRevision:4, inputs:[{source:"upload",index:0}]});
-  api.caps.mockResolvedValue({...caps, projectEchoRevision:5, projectEchoVision:"vision"});
+  api.caps.mockResolvedValue({...caps, projectEchoRevision:5});
   fireEvent.click(refresh);
+  fireEvent.click(await screen.findByRole("button", {name:/附件分析/}));
   const selected = await screen.findByRole("checkbox", {name:/截图.png/});
   expect(selected).not.toBeChecked();
   expect(screen.getByRole("textbox", {name:"项目消息"})).toHaveValue("@Echo 读图");
@@ -109,7 +119,7 @@ it("模型配置变化后可刷新分析能力，保留附件并等用户重新�
   fireEvent.click(selected);
   expect(screen.queryByText(/图片仅识别文字/)).toBeNull();
   fireEvent.click(screen.getByRole("button", {name:"发送项目消息"}));
-  await waitFor(() => expect(screen.queryByText("截图.png")).toBeNull());
+  await waitFor(() => expect(screen.queryByRole("button", {name:"预览截图.png"})).toBeNull());
   expect(sends[1]).toMatchObject({echoRequest:{gatewayRevision:5, inputs:[{source:"upload",index:0}]}, files:sends[0].files});
   expect(sends[1].clientRequestId).not.toBe(sends[0].clientRequestId);
 });
@@ -129,6 +139,7 @@ it.each([false, true])("提取任务只在明确引用时使用临时附件分�
     if (action === "list") return [snapshot];
     if (action === "snapshot") return snapshot;
     if (action === "conversation") return {messages:messages.slice(), experts:[]};
+    if (action === "conversationSettings") return docCaps.documentSettings;
     if (action === "sendConversationMessage") { messages.push(command); return command; }
     if (action === "planAssignments") { plans.push(body); return {tasks:[],projectRevision:1}; }
     throw new Error("Unexpected action " + action);

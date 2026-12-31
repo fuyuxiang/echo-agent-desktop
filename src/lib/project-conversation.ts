@@ -68,7 +68,6 @@ export interface LegacyDocumentRequest {
     gatewayRevision: number;
     intent: "auto" | "answer";
     inputs: EchoInput[];
-    ocrFallbackHost?: string;
     coverage: "question" | "full";
     publicSearch: "off" | "policy";
     search?: { keywords: string; revision: string };
@@ -77,7 +76,7 @@ export interface LegacyDocumentRequest {
 export type DocumentMode = "auto" | "text" | "layout";
 export interface DocumentTransfer {
   index: number;
-  recipient: "main" | "vision" | "ocr";
+  recipient: "main";
   forms: ("text" | "embeddedImage" | "pageImage" | "scopedPdf")[];
   pages?: number[];
 }

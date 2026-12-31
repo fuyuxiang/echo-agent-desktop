@@ -30,11 +30,12 @@ export const TEAM_TASK_LABELS: Record<TeamTaskStatus, string> = { pending: "待�
 export interface ProjectReadState { unreadCount: number; lastReadSequence: number; latestSequence: number }
 export interface TeamProject extends Partial<ProjectReadState> { syncWarning?: string; id: string; name: string; goal: string; scopeId: string; ownerId: string; revision: number; updatedAt: number; role: ProjectRole }
 export interface ProjectConversationSettings {
+  projectEchoMainOnly?: boolean;
   documentCapabilities?: {
     revision:string; model:string | null; host?:string; checkedAt?:number;
     status:"unknown" | "verified" | "temporary" | "unsupported"; mainImages:number; scopedPdf:boolean;
   };
-  inputServices?: { chat?: string; vision?: string; ocr?: string; analysis: boolean; documents: boolean };
+  inputServices?: { chat?: string; analysis: boolean; documents: boolean };
   publicSearch?: { host: string; revision: string };
   modelId: string | null;
   activeModelId: string | null;
@@ -60,8 +61,8 @@ export interface ProjectEchoCapabilities {
   projectEchoAnalysis?: boolean;
   projectEchoRevision?: number;
   projectEchoDocuments?: boolean;
-  projectEchoOcrFallback?: string;
-  projectEchoVision?: "vision" | "ocr" | "none";
+  projectEchoMainOnly?: boolean;
+  projectDocumentStates?: boolean;
 }
 export interface ProjectCollaborationCapabilities extends ProjectWorkflowFeatures, ProjectEchoCapabilities { automaticProjectMemory?: boolean; taskIdentity?: boolean; projectComments?: boolean; decisionRevisions?: boolean; projectDeletion?: boolean; projectConversation?: boolean; projectChatFiles?: boolean; projectConversationSettings?: boolean; projectUnread?: boolean; version: number; memberSearch: boolean; memberRoles: boolean; idempotentCreate: boolean }
 export const PROJECT_DELETED_MESSAGE = "共享项目已删除";
@@ -121,16 +122,12 @@ export async function projectCollaborationCapabilities(operation = captureTeamPr
     const value = await teamProjectRequest<ProjectCollaborationCapabilities>("capabilities", undefined, undefined, undefined, operation);
     if (!value || !Number.isInteger(value.version) || value.version < 1) throw new Error("协作服务返回的功能版本不兼容，请联系管理员更新服务。");
     const capabilities = { version: value.version, memberSearch: value.memberSearch === true, memberRoles: value.memberRoles === true, idempotentCreate: value.idempotentCreate === true } as ProjectCollaborationCapabilities;
-    for (const feature of ["automaticProjectMemory", "taskIdentity", "projectComments", "decisionRevisions", "projectDeletion", "projectConversation", "projectChatFiles", "projectTaskChatFiles", "projectEchoAnalysis", "projectEchoDocuments", "projectConversationSettings", "projectUnread", "assignmentBatches", "taskDependencies", "reviewDocuments", "executionLeases", "deliveryEvents"] as const) {
+    for (const feature of ["automaticProjectMemory", "taskIdentity", "projectComments", "decisionRevisions", "projectDeletion", "projectConversation", "projectChatFiles", "projectTaskChatFiles", "projectEchoAnalysis", "projectEchoDocuments", "projectEchoMainOnly", "projectDocumentStates", "projectConversationSettings", "projectUnread", "assignmentBatches", "taskDependencies", "reviewDocuments", "executionLeases", "deliveryEvents"] as const) {
       if (value[feature] === true) capabilities[feature] = true;
     }
     if (value.documentPlanVersion === 1) capabilities.documentPlanVersion = 1;
     const revision = value.projectEchoRevision;
     if (revision !== undefined && Number.isSafeInteger(revision) && revision > 0) capabilities.projectEchoRevision = revision;
-    const host = value.projectEchoOcrFallback;
-    if (typeof host === "string" && /^[a-z0-9.:[\]-]{1,300}$/i.test(host)) capabilities.projectEchoOcrFallback = host;
-    const vision = value.projectEchoVision;
-    if (vision === "vision" || vision === "ocr" || vision === "none") capabilities.projectEchoVision = vision;
     return capabilities;
   }
   catch (error) {
@@ -142,11 +139,14 @@ export async function projectCollaborationCapabilities(operation = captureTeamPr
 }
 export const teamProjectUpload = (projectId: string, filePath: string, asset?: SharedAsset, operation = captureTeamProjectOperation(), discussion?: { sourceMessageId: string; clientRequestId: string }) => {
   operation.assertCurrent();
-  if (discussion) return invoke<{ docId: string; familyId?: string; status: string }>("org_project_publish_discussion_output", {
-    request: { projectId, filePath, ...discussion }, expectedGeneration: operation.expectedGeneration,
-  });
-  return invoke<{ docId: string; familyId?: string; status: string }>("org_project_upload", {
-    projectId, filePath, familyId: asset?.familyId ?? null, expectedVersion: asset?.version ?? null, expectedGeneration: operation.expectedGeneration,
+  return projectCollaborationCapabilities(operation).then(caps => {
+    operation.assertCurrent();
+    if (!caps.projectEchoMainOnly) throw new Error("请先升级组织服务，确认文件只由主模型处理后再上传。");
+    const request = discussion
+      ? { request: { projectId, filePath, ...discussion }, expectedGeneration: operation.expectedGeneration }
+      : { projectId, filePath, familyId: asset?.familyId ?? null, expectedVersion: asset?.version ?? null, expectedGeneration: operation.expectedGeneration };
+    return invoke<{ docId: string; familyId?: string; status: string }>(
+      discussion ? "org_project_publish_discussion_output" : "org_project_upload", request);
   });
 };
 export const bindTeamProjectSession = (sessionId: string, projectId: string, taskId?: string, operation = captureTeamProjectOperation()) => {

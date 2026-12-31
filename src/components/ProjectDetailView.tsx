@@ -491,7 +491,7 @@ export function ProjectDetailView({
     setConversationSupport({ scope: sharedChatScope });
     void projectCollaborationCapabilities(identity).then(async caps => {
       if (!current) return;
-      if (caps.documentPlanVersion === 1 && caps.projectEchoAnalysis && caps.projectEchoDocuments) {
+      if (caps.projectEchoMainOnly && caps.documentPlanVersion === 1 && caps.projectEchoAnalysis && caps.projectEchoDocuments) {
         const documentSettings = await teamProjectRequest<import("@/lib/team-project-client").ProjectConversationSettings>(
           "conversationSettings", sharedId, undefined, undefined, identity).catch(() => undefined);
         if (!current) return;
